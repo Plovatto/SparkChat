@@ -38,6 +38,16 @@ describe('renderLandingDocument', () => {
     expect(english).not.toContain('href="/manifest.webmanifest"');
   });
 
+  it('shares the preview image in the page language', () => {
+    const portuguese = renderLandingDocument(TEMPLATE, 'pt', pt);
+    expect(portuguese).toContain('<meta property="og:image" content="https://sparkchat.plovatto.dev/og-image.jpg" />');
+    expect(portuguese).toContain('<meta name="twitter:image" content="https://sparkchat.plovatto.dev/og-image.jpg" />');
+    const english = renderLandingDocument(TEMPLATE, 'en', en);
+    expect(english).toContain('<meta property="og:image" content="https://sparkchat.plovatto.dev/og-image.en.jpg" />');
+    expect(english).toContain('<meta name="twitter:image" content="https://sparkchat.plovatto.dev/og-image.en.jpg" />');
+    expect(english).not.toContain('/og-image.jpg"');
+  });
+
   it('escapes quotes and markup in translated values', () => {
     const copy = { meta: { ...pt.meta, description: 'Say "hi" <b>now</b>' } };
     const html = renderLandingDocument(TEMPLATE, 'pt', copy);
