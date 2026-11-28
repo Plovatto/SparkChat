@@ -1,7 +1,7 @@
 import { HTML_LANG, LANGUAGE_PATHS, OG_LOCALE, type Language } from '../../../lib/i18n/language';
 
 export const SITE_URL = 'https://sparkchat.plovatto.dev';
-const SHARE_IMAGE = `${SITE_URL}/og-image.jpg`;
+const SHARE_IMAGE: Record<Language, string> = { pt: `${SITE_URL}/og-image.jpg`, en: `${SITE_URL}/og-image.en.jpg` };
 
 export const LANDING_HEAD_PLACEHOLDER = '<meta name="sc-landing-head" />';
 export const LANDING_BOOT_PLACEHOLDER = '<script id="sc-landing-boot"></script>';
@@ -52,8 +52,8 @@ export function landingStructuredData(language: Language, copy: LandingHeadCopy)
         operatingSystem: 'Web',
         browserRequirements: meta.browserRequirements,
         inLanguage: HTML_LANG[language],
-        image: SHARE_IMAGE,
-        screenshot: SHARE_IMAGE,
+        image: SHARE_IMAGE[language],
+        screenshot: SHARE_IMAGE[language],
         isAccessibleForFree: true,
         offers: { '@type': 'Offer', price: '0', priceCurrency: 'BRL' },
         featureList: Object.values(meta.featureList),
@@ -85,8 +85,8 @@ export function renderLandingHead(language: Language, copy: LandingHeadCopy): st
     tag('property', 'og:url', url),
     tag('property', 'og:title', meta.title),
     tag('property', 'og:description', meta.description),
-    tag('property', 'og:image', SHARE_IMAGE),
-    tag('property', 'og:image:secure_url', SHARE_IMAGE),
+    tag('property', 'og:image', SHARE_IMAGE[language]),
+    tag('property', 'og:image:secure_url', SHARE_IMAGE[language]),
     tag('property', 'og:image:type', 'image/jpeg'),
     tag('property', 'og:image:width', '1200'),
     tag('property', 'og:image:height', '630'),
@@ -94,7 +94,7 @@ export function renderLandingHead(language: Language, copy: LandingHeadCopy): st
     tag('name', 'twitter:card', 'summary_large_image'),
     tag('name', 'twitter:title', meta.title),
     tag('name', 'twitter:description', meta.description),
-    tag('name', 'twitter:image', SHARE_IMAGE),
+    tag('name', 'twitter:image', SHARE_IMAGE[language]),
     `<script type="application/ld+json">${jsonLd}</script>`,
   ].join('\n    ');
 }
