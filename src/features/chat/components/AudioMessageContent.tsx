@@ -98,7 +98,7 @@ export function AudioMessageContent({ message, isOwn, bubble, currentUserId, cur
 
     const animate = () => {
       if (audio.duration) {
-        setPlaybackProgress(Math.min(WAVEFORM_BAR_COUNT, (audio.currentTime / audio.duration) * WAVEFORM_BAR_COUNT));
+        setPlaybackProgress(Math.ceil(Math.min(WAVEFORM_BAR_COUNT, (audio.currentTime / audio.duration) * WAVEFORM_BAR_COUNT)));
       }
       animationFrameRef.current = requestAnimationFrame(animate);
     };

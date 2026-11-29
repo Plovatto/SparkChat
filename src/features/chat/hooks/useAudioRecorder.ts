@@ -23,6 +23,10 @@ function silentLevels(): number[] {
   return new Array(WAVEFORM_BAR_COUNT).fill(0) as number[];
 }
 
+function sameLevels(current: number[], next: number[]): boolean {
+  return current.length === next.length && current.every((level, index) => level === next[index]);
+}
+
 export function useAudioRecorder(): AudioRecorderControls {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
@@ -99,7 +103,7 @@ export function useAudioRecorder(): AudioRecorderControls {
           }
         }
 
-        setAudioLevels(newLevels);
+        setAudioLevels((current) => (sameLevels(current, newLevels) ? current : newLevels));
         animationFrameRef.current = requestAnimationFrame(updateLevels);
       };
       updateLevels();
