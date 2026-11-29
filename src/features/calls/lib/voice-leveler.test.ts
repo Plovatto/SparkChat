@@ -405,15 +405,13 @@ describe('ML noise suppression in the leveler', () => {
     expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
   });
 
-  it('pauses the whole audio graph while light and resumes it afterwards', () => {
+  it('keeps the leveling graph running while light so the voice keeps its loudness', () => {
     const fake = fakeContext();
     const leveler = createVoiceLeveler(mic, 1, { createContext: () => fake.context, createStream, denoise: () => false });
     leveler.setLight(true);
-    expect(fake.calls.suspended).toBe(1);
-    fake.raw.state = 'suspended';
-    const resumedBefore = fake.calls.resumed;
     leveler.setLight(false);
-    expect(fake.calls.resumed).toBe(resumedBefore + 1);
+    expect(fake.calls.suspended).toBe(0);
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('highpass');
   });
 
   it('stays light when the microphone is reopened during strain', async () => {

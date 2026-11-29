@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AUDIO_STRAIN_JITTER_MS,
   cameraLoadCap,
   FREEZE_AFTER_MS,
   LOAD_CALM,
@@ -51,14 +50,6 @@ describe('readLoad', () => {
     expect(readLoad(report([entry]), null).cpuRatio).toBe(1);
   });
 
-  it('reads the jitter the peer measures on our voice', () => {
-    const entries = [
-      { id: 'ra', type: 'remote-inbound-rtp', kind: 'audio', jitter: 0.045 },
-      { id: 'rv', type: 'remote-inbound-rtp', kind: 'video', jitter: 0.2 },
-    ];
-    expect(readLoad(report(entries), null).voiceJitterMs).toBeCloseTo(45);
-  });
-
   it('measures how much incoming voice had to be concealed without packet loss', () => {
     const voice = (concealed: number, total: number, received: number, lost: number) => ({ id: 'iv', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'voice', concealedSamples: concealed, totalSamplesReceived: total, packetsReceived: received, packetsLost: lost });
     const share = { id: 'is', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'share', concealedSamples: 9_000, totalSamplesReceived: 10_000, packetsReceived: 10, packetsLost: 0 };
@@ -68,10 +59,6 @@ describe('readLoad', () => {
     expect(choppy.voiceConcealRatio).toBeCloseTo(0.05);
     const lossy = readLoad(report([voice(4_800, 144_000, 150, 10), share]), first.sample, 'voice');
     expect(lossy.voiceConcealRatio).toBe(0);
-  });
-
-  it('reports no voice jitter when the peer sent no report yet', () => {
-    expect(readLoad(report([]), null).voiceJitterMs).toBeNull();
   });
 });
 
@@ -117,6 +104,22 @@ describe('nextLoad', () => {
     state = nextLoad(state, hot, LOAD_RECOVER_MS - 1_000);
     state = nextLoad(state, cool, LOAD_RECOVER_MS);
     expect(state.level).toBe(1);
+  });
+
+  it('recovers while the system only reports fair pressure', () => {
+    const fair: LoadSample = { cpuRatio: 0, pressure: 'fair' };
+    let state: LoadState = { ...LOAD_CALM, level: 1 };
+    state = nextLoad(state, fair, 0);
+    state = nextLoad(state, fair, LOAD_RECOVER_MS);
+    expect(state.level).toBe(0);
+  });
+
+  it('never raises the level from samples taken while the page is hidden', () => {
+    let state = LOAD_CALM;
+    for (let tick = 0; tick < 10; tick += 1) {
+      state = nextLoad(state, { ...hot, hidden: true }, tick * 2_000);
+    }
+    expect(state.level).toBe(0);
   });
 
   it('holds the level on a moderate sample', () => {
@@ -172,8 +175,8 @@ describe('cameraLoadCap', () => {
 });
 
 describe('nextStrain', () => {
-  const strained = { voiceJitterMs: AUDIO_STRAIN_JITTER_MS + 5, pressure: null, level: 0 as const };
-  const clean = { voiceJitterMs: 5, pressure: null, level: 0 as const };
+  const strained = { pressure: 'serious' as const, level: 0 as const };
+  const clean = { pressure: null, level: 0 as const };
 
   it('turns on light voice processing after two strained samples', () => {
     const once = nextStrain(STRAIN_CALM, strained, 0);
@@ -181,12 +184,17 @@ describe('nextStrain', () => {
     expect(nextStrain(once, strained, 2_000).light).toBe(true);
   });
 
+  it('stays on full processing while the page is hidden', () => {
+    const hidden = { ...strained, hidden: true };
+    expect(nextStrain(nextStrain(STRAIN_CALM, hidden, 0), hidden, 2_000).light).toBe(false);
+  });
+
   it('turns on immediately when the system reports critical pressure', () => {
-    expect(nextStrain(STRAIN_CALM, { voiceJitterMs: null, pressure: 'critical', level: 0 }, 0).light).toBe(true);
+    expect(nextStrain(STRAIN_CALM, { pressure: 'critical', level: 0 }, 0).light).toBe(true);
   });
 
   it('turns on when video already had to drop to its lightest levels', () => {
-    const heavy = { voiceJitterMs: null, pressure: null, level: 2 as const };
+    const heavy = { pressure: null, level: 2 as const };
     expect(nextStrain(nextStrain(STRAIN_CALM, heavy, 0), heavy, 2_000).light).toBe(true);
   });
 
@@ -199,7 +207,7 @@ describe('nextStrain', () => {
     expect(state.light).toBe(false);
   });
 
-  it('waits twice as long to restore after relapsing', () => {
+  it('waits the same calm period to restore after relapsing', () => {
     let state = nextStrain(nextStrain(STRAIN_CALM, strained, 0), strained, 2_000);
     state = nextStrain(state, clean, 4_000);
     state = nextStrain(state, clean, 4_000 + STRAIN_RECOVER_MS);
@@ -208,9 +216,9 @@ describe('nextStrain', () => {
     state = nextStrain(nextStrain(state, strained, relapse), strained, relapse + 2_000);
     expect(state.light).toBe(true);
     state = nextStrain(state, clean, relapse + 4_000);
-    state = nextStrain(state, clean, relapse + 4_000 + STRAIN_RECOVER_MS);
+    state = nextStrain(state, clean, relapse + 4_000 + STRAIN_RECOVER_MS - 1);
     expect(state.light).toBe(true);
-    state = nextStrain(state, clean, relapse + 4_000 + STRAIN_RECOVER_MS * 2);
+    state = nextStrain(state, clean, relapse + 4_000 + STRAIN_RECOVER_MS);
     expect(state.light).toBe(false);
   });
 
@@ -219,10 +227,6 @@ describe('nextStrain', () => {
     expect(nextStrain(nextStrain(STRAIN_CALM, choppy, 0), choppy, 2_000).light).toBe(true);
     const slight = { ...clean, voiceConcealRatio: 0.01 };
     expect(nextStrain(nextStrain(STRAIN_CALM, slight, 0), slight, 2_000).light).toBe(false);
-  });
-
-  it('ignores unknown jitter', () => {
-    expect(nextStrain(nextStrain(STRAIN_CALM, clean, 0), { ...clean, voiceJitterMs: null }, 2_000).light).toBe(false);
   });
 });
 
@@ -301,5 +305,21 @@ describe('LoadAdapter', () => {
     const fifth = adapter.observe(tick(8, 18, 30, 300), context, 8_000);
     expect(fifth.level).toBe(2);
     expect(adapter.observe(tick(10, 20, 40, 350), context, 10_000).light).toBe(true);
+  });
+
+  it('ignores the encoder cpu limitation while the page is hidden', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null, hidden: true };
+    for (let index = 0; index < 8; index += 1) {
+      expect(adapter.observe(tick(index * 2, 10 + index * 2, 0, 0), context, index * 2_000)).toMatchObject({ level: 0, light: false });
+    }
+  });
+
+  it('keeps full voice processing when only the network jitters', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null };
+    for (let index = 0; index < 5; index += 1) {
+      expect(adapter.observe(tick(0, 10 + index * 2, 0, 0, 0.2), context, index * 2_000).light).toBe(false);
+    }
   });
 });
