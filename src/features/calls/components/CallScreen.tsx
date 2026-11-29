@@ -453,12 +453,7 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
         }
       }}
     >
-      <div className="sc-call-bg" aria-hidden="true">
-        <span className="sc-call-bg__blob sc-call-bg__blob--a" />
-        <span className="sc-call-bg__blob sc-call-bg__blob--b" />
-        <span className="sc-call-bg__blob sc-call-bg__blob--c" />
-        <span className="sc-call-bg__blob sc-call-bg__blob--d" />
-      </div>
+      <div className="sc-call-bg" aria-hidden="true" />
 
       <header ref={topRef} className="sc-call-topbar sc-call-chrome sc-call-chrome--top" {...chromeHandlers}>
         <div className="sc-call-topbar__group sc-call-glass">

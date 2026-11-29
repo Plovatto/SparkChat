@@ -2,8 +2,11 @@ import { useEffect } from 'react';
 
 function applyHeight(): void {
   const viewport = window.visualViewport;
-  const height = viewport ? viewport.height : window.innerHeight;
-  document.documentElement.style.setProperty('--app-height', `${height}px`);
+  const height = `${viewport ? viewport.height : window.innerHeight}px`;
+  const root = document.documentElement.style;
+  if (root.getPropertyValue('--app-height') !== height) {
+    root.setProperty('--app-height', height);
+  }
 }
 
 export function useViewportHeight(): void {
