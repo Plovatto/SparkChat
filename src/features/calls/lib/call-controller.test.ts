@@ -2360,7 +2360,37 @@ describe('voice leveling', () => {
     expect(stopped).toBeGreaterThan(0);
   });
 
-  it('sends the raw microphone with browser processing while light, meters it for the self ring, and goes back to the leveled voice later', async () => {
+  it('does not lower quality from the cpu limitation the encoder reports while the page is hidden', async () => {
+    const levelers: FakeLeveler[] = [];
+    const media = micMedia();
+    const w = await world({
+      alice: {
+        acquireMedia: () => Promise.resolve({ stream: media.stream, cameraFailed: false }),
+        createVoiceLeveler: () => {
+          const leveler = fakeLeveler(true);
+          levelers.push(leveler);
+          return leveler;
+        },
+        watchPressure: () => ({ current: () => 'nominal', stop: () => undefined }),
+        isPageHidden: () => true,
+      },
+    });
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    let cpu = 0;
+    let total = 10;
+    for (let index = 0; index < 8; index += 1) {
+      cpu += 2;
+      total += 2;
+      peer.statsReport = new Map([['out', { type: 'outbound-rtp', kind: 'video', mid: '2', qualityLimitationDurations: { cpu, none: total - cpu } }]]);
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(peer.loadLevels.filter((level) => level > 0)).toEqual([]);
+    expect(levelers[0]!.lights).toEqual([]);
+  });
+
+  it('keeps sending the leveled voice while light and only lightens its processing', async () => {
     const media = micMedia();
     const levelers: FakeLeveler[] = [];
     const sent: unknown[] = [];
@@ -2374,42 +2404,24 @@ describe('voice leveling', () => {
           return leveler;
         },
         watchPressure: () => ({ current: () => pressure, stop: () => undefined }),
-        createPeerSession: (options) => {
-          const peer = new FakePeer(options);
-          peer.setAudioTrack = (track?: MediaStreamTrack) => {
-            sent.push(track);
-            return Promise.resolve();
-          };
-          w.a.peers.push(peer);
-          return peer;
-        },
       },
     });
     await connectCall(w);
     const peer = w.a.peers[0]!;
-    let failNext = true;
     peer.setAudioTrack = (track?: MediaStreamTrack) => {
-      if (failNext) {
-        failNext = false;
-        return Promise.reject(new Error('busy'));
-      }
       sent.push(track);
       return Promise.resolve();
     };
     peer.options.onConnection('connected');
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(levelers[0]!.lights).toEqual([]);
-    expect(w.a.controller.getSnapshot().voiceTrack).toBe(levelers[0]!.track);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(4_000);
     expect(levelers[0]!.lights).toEqual([true]);
-    expect(w.a.controller.getSnapshot().voiceTrack).toBeNull();
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(sent).toHaveLength(1);
+    expect(sent).toEqual([]);
+    expect(w.a.controller.getSnapshot().voiceTrack).toBe(levelers[0]!.track);
 
     pressure = 'nominal';
     await vi.advanceTimersByTimeAsync(70_000);
-    expect(levelers[0]!.lights.at(-1)).toBe(false);
-    expect(sent.at(-1)).toBe(levelers[0]!.track);
+    expect(levelers[0]!.lights).toEqual([true, false]);
+    expect(sent).toEqual([]);
     expect(w.a.controller.getSnapshot().voiceTrack).toBe(levelers[0]!.track);
   });
 

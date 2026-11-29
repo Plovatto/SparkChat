@@ -15,7 +15,6 @@ export interface LoadStatsSample {
 
 export interface LoadReading {
   cpuRatio: number;
-  voiceJitterMs: number | null;
   voiceConcealRatio: number;
   sample: LoadStatsSample;
 }
@@ -23,6 +22,7 @@ export interface LoadReading {
 export interface LoadSample {
   cpuRatio: number;
   pressure: PressureState | null;
+  hidden?: boolean;
 }
 
 export interface LoadState {
@@ -71,7 +71,6 @@ function concealRatio(voice: VoiceCounters | undefined, before: VoiceCounters | 
 export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | null, voiceTrackId: string | null = null): LoadReading {
   const durations: LoadStatsSample['durations'] = {};
   let cpuRatio = 0;
-  let voiceJitterMs: number | null = null;
   let voice: VoiceCounters | undefined;
   report.forEach((entry: Record<string, unknown>) => {
     if (entry.type === 'outbound-rtp' && entry.kind === 'video') {
@@ -93,14 +92,8 @@ export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | nul
     if (voiceTrackId !== null && entry.type === 'inbound-rtp' && entry.kind === 'audio' && entry.trackIdentifier === voiceTrackId) {
       voice = { concealed: finite(entry.concealedSamples) ?? 0, total: finite(entry.totalSamplesReceived) ?? 0, received: finite(entry.packetsReceived) ?? 0, lost: finite(entry.packetsLost) ?? 0 };
     }
-    if (entry.type === 'remote-inbound-rtp' && entry.kind === 'audio') {
-      const jitter = finite(entry.jitter);
-      if (jitter !== null) {
-        voiceJitterMs = Math.max(voiceJitterMs ?? 0, jitter * 1000);
-      }
-    }
   });
-  return { cpuRatio, voiceJitterMs, voiceConcealRatio: concealRatio(voice, previous?.voice), sample: voice ? { durations, voice } : { durations } };
+  return { cpuRatio, voiceConcealRatio: concealRatio(voice, previous?.voice), sample: voice ? { durations, voice } : { durations } };
 }
 
 function isHot(sample: LoadSample): boolean {
@@ -108,11 +101,11 @@ function isHot(sample: LoadSample): boolean {
 }
 
 function isCool(sample: LoadSample): boolean {
-  return sample.cpuRatio < LOAD_COOL_RATIO && (sample.pressure === null || sample.pressure === 'nominal');
+  return sample.cpuRatio < LOAD_COOL_RATIO && sample.pressure !== 'serious' && sample.pressure !== 'critical';
 }
 
 export function nextLoad(state: LoadState, sample: LoadSample, now: number): LoadState {
-  if (isHot(sample)) {
+  if (isHot(sample) && !sample.hidden) {
     const hotTicks = state.hotTicks + 1;
     if (hotTicks >= LOAD_HOT_TICKS && state.level < MAX_LOAD_LEVEL) {
       return { level: (state.level + 1) as LoadLevel, hotTicks: 0, calmSince: null };
@@ -185,29 +178,25 @@ export function cameraLoadCap(level: LoadLevel): CameraLoadCap {
 }
 
 export interface StrainSample {
-  voiceJitterMs: number | null;
   voiceConcealRatio?: number;
   pressure: PressureState | null;
   level: LoadLevel;
+  hidden?: boolean;
 }
 
 export interface StrainState {
   light: boolean;
   strainTicks: number;
   calmSince: number | null;
-  recoverMs: number;
 }
 
-export const AUDIO_STRAIN_JITTER_MS = 30;
 export const AUDIO_STRAIN_CONCEAL_RATIO = 0.03;
 export const STRAIN_TICKS = 2;
 export const STRAIN_RECOVER_MS = 60_000;
-export const STRAIN_MAX_RECOVER_MS = 8 * STRAIN_RECOVER_MS;
-export const STRAIN_CALM: StrainState = { light: false, strainTicks: 0, calmSince: null, recoverMs: STRAIN_RECOVER_MS };
+export const STRAIN_CALM: StrainState = { light: false, strainTicks: 0, calmSince: null };
 
 function strained(sample: StrainSample): boolean {
   return (
-    (sample.voiceJitterMs !== null && sample.voiceJitterMs >= AUDIO_STRAIN_JITTER_MS) ||
     (sample.voiceConcealRatio ?? 0) >= AUDIO_STRAIN_CONCEAL_RATIO ||
     sample.pressure === 'serious' ||
     sample.level >= 2
@@ -219,7 +208,7 @@ export function nextStrain(state: StrainState, sample: StrainSample, now: number
     return { ...state, light: true, strainTicks: 0, calmSince: null };
   }
   if (strained(sample)) {
-    if (state.light) {
+    if (state.light || sample.hidden) {
       return { ...state, strainTicks: 0, calmSince: null };
     }
     const strainTicks = state.strainTicks + 1;
@@ -229,8 +218,8 @@ export function nextStrain(state: StrainState, sample: StrainSample, now: number
     return { ...state, strainTicks: 0 };
   }
   const calmSince = state.calmSince ?? now;
-  if (now - calmSince >= state.recoverMs) {
-    return { light: false, strainTicks: 0, calmSince: null, recoverMs: Math.min(STRAIN_MAX_RECOVER_MS, state.recoverMs * 2) };
+  if (now - calmSince >= STRAIN_RECOVER_MS) {
+    return STRAIN_CALM;
   }
   return { ...state, strainTicks: 0, calmSince };
 }
@@ -281,6 +270,7 @@ export interface LoadContext {
   pressure: PressureState | null;
   shareTrackId: string | null;
   voiceTrackId?: string | null;
+  hidden?: boolean;
 }
 
 export interface LoadVerdict {
@@ -298,8 +288,9 @@ export class LoadAdapter {
   observe(report: RTCStatsReport, context: LoadContext, now: number): LoadVerdict {
     const reading = readLoad(report, this.sample, context.voiceTrackId ?? null);
     this.sample = reading.sample;
-    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, pressure: context.pressure }, now);
-    this.strain = nextStrain(this.strain, { voiceJitterMs: reading.voiceJitterMs, voiceConcealRatio: reading.voiceConcealRatio, pressure: context.pressure, level: this.load.level }, now);
+    const hidden = context.hidden ?? false;
+    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, pressure: context.pressure, hidden }, now);
+    this.strain = nextStrain(this.strain, { voiceConcealRatio: reading.voiceConcealRatio, pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };
     return { level: this.load.level, light: this.strain.light, keyFrame: freeze.request };

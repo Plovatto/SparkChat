@@ -106,6 +106,7 @@
   border-radius: 50%;
   background: var(--sc-success);
   box-shadow: 0 0 0 2px rgba(14, 11, 26, 0.9);
+  pointer-events: none;
   animation: scCallLiveDot 1.6s ease-in-out infinite;
 }
 

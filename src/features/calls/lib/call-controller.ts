@@ -383,7 +383,6 @@ export class CallController {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private pressure: PressureWatch | null = null;
   private voiceLight = false;
-  private voiceSwitching = false;
   private surfaceTimer: ReturnType<typeof setInterval> | null = null;
   private lastPhase = IDLE_CALL_STATE.phase;
   private reconnectingSince: number | null = null;
@@ -1374,7 +1373,7 @@ export class CallController {
     const voice = this.voice;
     try {
       const leveled = voice ? voice.setInput(track) : track;
-      await peer.setAudioTrack(this.voiceLight ? track : leveled);
+      await peer.setAudioTrack(leveled);
     } catch {
       track.stop();
       const restore = previous.find((old) => old.readyState !== 'ended');
@@ -2412,33 +2411,11 @@ export class CallController {
     const sharing = this.snapshot.remoteScreenOn && !this.snapshot.remoteScreenPaused;
     const shareTrackId = sharing ? (this.snapshot.remoteScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
     const voiceTrackId = this.snapshot.remoteStream?.getAudioTracks()[0]?.id ?? null;
-    const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, voiceTrackId }, this.deps.now());
+    const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, voiceTrackId, hidden: this.pageHidden() }, this.deps.now());
     void peer.setLoadLevel?.(verdict.level).catch(() => undefined);
-    const voice = this.voice;
-    const track = voice ? (verdict.light ? session.media?.stream.getAudioTracks()[0] : voice.track) : undefined;
-    if (voice && track && verdict.light !== this.voiceLight && !this.voiceSwitching) {
-      const light = verdict.light;
-      this.voiceSwitching = true;
-      if (!light) {
-        voice.setLight(false);
-      }
-      void peer
-        .setAudioTrack(track)
-        .then(() => {
-          if (this.voice === voice) {
-            this.voiceLight = light;
-            voice.setLight(light);
-            this.update({ voiceTrack: light ? null : voice.track });
-          }
-        })
-        .catch(() => {
-          if (!light && this.voice === voice) {
-            voice.setLight(true);
-          }
-        })
-        .finally(() => {
-          this.voiceSwitching = false;
-        });
+    if (this.voice && verdict.light !== this.voiceLight) {
+      this.voiceLight = verdict.light;
+      this.voice.setLight(verdict.light);
     }
     if (verdict.keyFrame) {
       peer.requestScreenKeyFrame?.();

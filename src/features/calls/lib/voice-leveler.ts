@@ -306,7 +306,7 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
     };
     syncDenoise();
     const onState = () => {
-      if (!closed && !light && (context.state === 'suspended' || context.state === 'interrupted')) {
+      if (!closed && (context.state === 'suspended' || context.state === 'interrupted')) {
         void context.resume?.().catch(() => undefined);
       }
     };
@@ -350,11 +350,6 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
         }
         light = next;
         syncDenoise();
-        if (light) {
-          void context.suspend?.().catch(() => undefined);
-        } else {
-          void context.resume?.().catch(() => undefined);
-        }
         if (light && resolved.denoise()) {
           setBrowserNoiseSuppression(current, true);
           browserSuppressing = true;

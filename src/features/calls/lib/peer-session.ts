@@ -182,20 +182,6 @@ export function screenEncoding({ movie, relayed, degrade, width, height, frameRa
   return { maxBitrate, scaleResolutionDownBy: 1, maxFramerate: highFrameRate ? MOVIE_HIGH_FRAMERATE : MOVIE_MAX_FRAMERATE, degradationPreference: 'maintain-framerate' };
 }
 
-const MOVIE_LOAD_FRAMERATE = [MOVIE_MAX_FRAMERATE, 24, 15, 10] as const;
-
-function movieLoadCap(level: LoadLevel, encoding: ScreenEncoding): ScreenEncoding {
-  if (level === 0) {
-    return encoding;
-  }
-  return {
-    ...encoding,
-    maxBitrate: Math.round(encoding.maxBitrate / (level + 1)),
-    maxFramerate: Math.min(encoding.maxFramerate ?? MOVIE_MAX_FRAMERATE, MOVIE_LOAD_FRAMERATE[level]),
-    scaleResolutionDownBy: Math.max(encoding.scaleResolutionDownBy, level >= 2 ? 2 : 1.5),
-  };
-}
-
 function shareCap(level: LoadLevel, width: number | null, height: number | null, unstable: boolean, degraded: boolean): SenderCap {
   const cap = shareLoadCap(level, { width, height, unstable: unstable || degraded });
   return { ...cap, maxBitrate: degraded ? Math.min(cap.maxBitrate, SCREEN_DEGRADED_MAX_BITRATE) : cap.maxBitrate };
@@ -1472,7 +1458,7 @@ export class PeerSession {
     await this.setSenderCap(
       screenSender,
       this.movie
-        ? movieLoadCap(this.loadLevel, screenEncoding({
+        ? screenEncoding({
         movie: this.movie,
         relayed: this.movie && screenSender?.track ? await this.isRelayed() : false,
         degrade: this.degrade,
@@ -1480,7 +1466,7 @@ export class PeerSession {
         height: screenSettings?.height ?? null,
         frameRate: screenSettings?.frameRate ?? null,
         uplinkBps: this.movie && screenSender?.track ? await this.uplinkEstimate() : null,
-      }))
+      })
         : shareCap(this.loadLevel, screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
     );
     await this.setSenderCap(screenAudioSender, { maxBitrate: this.movie ? MOVIE_AUDIO_MAX_BITRATE : SCREEN_AUDIO_MAX_BITRATE });

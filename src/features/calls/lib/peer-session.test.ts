@@ -1790,6 +1790,20 @@ describe('movie mode encodings', () => {
     expect(h.connection.transceivers[2]!.sender.parameters.encodings[0]).toMatchObject({ maxBitrate: SCREEN_MAX_BITRATE, maxFramerate: 15, scaleResolutionDownBy: 2 });
     expect(h.connection.transceivers[2]!.sender.parameters.degradationPreference).toBe('maintain-resolution');
   });
+
+  it('keeps the movie profile at full quality whatever the app load level', async () => {
+    const h = build('caller');
+    h.session.start();
+    await settle();
+    await verify(h);
+    h.connection.channels[0]?.onmessage?.({ data: '{"t":"caps","screen":true}' });
+    const video = { kind: 'video', contentHint: '', getSettings: () => ({ width: 3840, height: 2160 }) } as unknown as MediaStreamTrack;
+    await h.session.setScreenTracks(video, null);
+    await h.session.setMovieMode(true);
+
+    await h.session.setLoadLevel(3);
+    expect(h.connection.transceivers[2]!.sender.parameters.encodings[0]).toMatchObject({ maxBitrate: MOVIE_4K_MAX_BITRATE, maxFramerate: 30, scaleResolutionDownBy: 1 });
+  });
 });
 
 describe('cpu load adaptation', () => {
