@@ -120,26 +120,28 @@ export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast
       </button>
       <TorchButton torch={torch} disabled={!connected} />
       {call.canShareScreen && (
-        <button
-          type="button"
-          className="sc-call-round"
-          data-tone={snapshot.screenSharing ? 'live' : undefined}
-          onClick={() => {
-            armShareRipple();
-            call.toggleScreenShare();
-          }}
-          title={shareLabel}
-          aria-label={shareLabel}
-          aria-pressed={snapshot.screenSharing}
-          data-ripple={shareRipple}
-          data-active={snapshot.screenSharing}
-          disabled={!connected || (!snapshot.screenSharing && shareBlocked)}
-        >
-          <span key={snapshot.screenSharing ? 'live' : 'idle'} className="sc-call-icon-swap">
-            {snapshot.screenSharing ? <LuScreenShareOff size={21} /> : <LuScreenShare size={21} />}
-          </span>
+        <span className="sc-call-anchor">
+          <button
+            type="button"
+            className="sc-call-round"
+            data-tone={snapshot.screenSharing ? 'live' : undefined}
+            onClick={() => {
+              armShareRipple();
+              call.toggleScreenShare();
+            }}
+            title={shareLabel}
+            aria-label={shareLabel}
+            aria-pressed={snapshot.screenSharing}
+            data-ripple={shareRipple}
+            data-active={snapshot.screenSharing}
+            disabled={!connected || (!snapshot.screenSharing && shareBlocked)}
+          >
+            <span key={snapshot.screenSharing ? 'live' : 'idle'} className="sc-call-icon-swap">
+              {snapshot.screenSharing ? <LuScreenShareOff size={21} /> : <LuScreenShare size={21} />}
+            </span>
+          </button>
           {snapshot.screenSharing && <span className="sc-call-round__live" aria-hidden="true" />}
-        </button>
+        </span>
       )}
       <span className="sc-call-anchor">
         <button
