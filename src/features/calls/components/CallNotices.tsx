@@ -104,7 +104,8 @@ export function CallNotices() {
       <div
         ref={drag.elementRef}
         className="sc-call-toast-region"
-        data-over-call={overCall && !drag.placed}
+        data-over-call={overCall && !movable}
+        data-movable={movable || undefined}
         data-motion={drag.motion ?? undefined}
         style={drag.style}
         {...drag.dragProps}

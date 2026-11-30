@@ -126,7 +126,8 @@ export function useDraggablePosition(storageKey: string, enabled: boolean) {
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const direction = KEY_DIRECTIONS[event.key];
     const current = measure();
-    if (!enabled || !direction || !current) {
+    const shortcut = event.altKey || event.ctrlKey || event.metaKey;
+    if (!enabled || shortcut || !direction || !current) {
       return;
     }
     event.preventDefault();
@@ -136,9 +137,8 @@ export function useDraggablePosition(storageKey: string, enabled: boolean) {
     setMotion('glide');
   };
 
-  const placed = enabled && position !== null;
   let style: CSSProperties | undefined;
-  if (placed && layout) {
+  if (enabled && position && layout) {
     const target = placeInArea(position, layout.element, layout.area);
     style = { transform: `translate3d(${Math.round(target.left - layout.element.left)}px, ${Math.round(target.top - layout.element.top)}px, 0)` };
   }
@@ -146,7 +146,6 @@ export function useDraggablePosition(storageKey: string, enabled: boolean) {
   return {
     elementRef: setElement,
     areaRef: setArea,
-    placed,
     motion: enabled ? motion : null,
     style,
     dragProps: { onPointerDown, onPointerMove, onPointerUp: finishDrag, onPointerCancel: finishDrag, onLostPointerCapture: finishDrag },

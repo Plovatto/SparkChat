@@ -210,6 +210,14 @@ describe('CallNotices call on another device placement', () => {
     expect(region().style.transform).toBe('');
   });
 
+  it.each(['altKey', 'ctrlKey', 'metaKey'])('leaves the arrow keys held with %s to the browser', (modifier) => {
+    const { region } = renderNotice();
+    const handle = screen.getByRole('button', { name: 'calls.otherDeviceMove' });
+    expect(fireEvent.keyDown(handle, { key: 'ArrowLeft', [modifier]: true })).toBe(true);
+    expect(region().style.transform).toBe('');
+    expect(stored()).toBeNull();
+  });
+
   it('can also be dragged by its handle', () => {
     const { region } = renderNotice();
     drag(screen.getByRole('button', { name: 'calls.otherDeviceMove' }), [700, 580], [700, 480], 'touch');
@@ -237,11 +245,20 @@ describe('CallNotices call on another device placement', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ x: 0, y: 0 }));
     const { view, region } = renderNotice({ notice: { kind: 'transferred' } });
     expect(region().style.transform).toBe('');
+    expect(region().hasAttribute('data-movable')).toBe(false);
     expect(screen.queryByRole('button', { name: 'calls.otherDeviceMove' })).toBeNull();
     drag(screen.getByText('calls.notice.transferred'), [500, 600], [400, 300]);
     expect(region().style.transform).toBe('');
     view.rerender(tree(apiFor({ otherDevice })));
+    expect(region().getAttribute('data-movable')).toBe('true');
     expect(region().style.transform).toBe('translate3d(-272px, -552px, 0)');
+  });
+
+  it('stays in the default place while leaving as the call opens on this device', () => {
+    const { view, region } = renderNotice();
+    view.rerender(tree(apiFor({ state: { ...EMPTY_CALL_SNAPSHOT.state, phase: 'active', callId: 'c' } })));
+    expect(region().getAttribute('data-over-call')).toBe('false');
+    expect(region().style.transform).toBe('');
   });
 
   it('does not jump while leaving as the call opens on this device', () => {

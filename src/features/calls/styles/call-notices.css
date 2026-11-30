@@ -14,7 +14,7 @@
   bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
 }
 
-.sc-call-toast-region[data-motion='drag'] {
+.sc-call-toast-region[data-movable='true'] {
   transition: none;
 }
 
@@ -291,6 +291,14 @@
 @media (max-width: 599.98px) {
   .sc-call-toast-region {
     width: calc(100vw - 16px);
+  }
+
+  .sc-call-toast-region[data-movable='true'] {
+    width: min(272px, calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  }
+
+  .sc-call-toast--movable .sc-call-toast__actions {
+    flex-wrap: wrap;
   }
 
   .sc-call-toast {
