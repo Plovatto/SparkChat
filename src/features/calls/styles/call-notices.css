@@ -14,6 +14,24 @@
   bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
 }
 
+.sc-call-toast-region[data-motion='drag'] {
+  transition: none;
+}
+
+.sc-call-toast-region[data-motion='glide'] {
+  transition: transform var(--sc-dur-fast) var(--sc-ease-standard);
+}
+
+.sc-call-toast-bounds {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+  left: calc(env(safe-area-inset-left, 0px) + 8px);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .sc-call-toast {
   --sc-toast-tone: var(--sc-accent);
   position: relative;
@@ -44,6 +62,18 @@
   z-index: -1;
   pointer-events: none;
   background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--sc-toast-tone) 22%, transparent) 0%, transparent 55%);
+}
+
+.sc-call-toast--movable {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sc-call-toast-region[data-motion='drag'] .sc-call-toast--movable,
+.sc-call-toast-region[data-motion='drag'] .sc-call-toast__grip {
+  cursor: grabbing;
 }
 
 .sc-call-toast[data-tone='danger'] {
@@ -83,7 +113,7 @@
   grid-column: 2 / 4;
 }
 
-.sc-call-toast:has(.sc-call-toast__close) .sc-call-toast__body {
+.sc-call-toast:has(.sc-call-toast__close, .sc-call-toast__grip) .sc-call-toast__body {
   grid-column: 2;
 }
 
@@ -104,7 +134,8 @@
   color: var(--sc-text-primary);
 }
 
-.sc-call-toast__close {
+.sc-call-toast__close,
+.sc-call-toast__grip {
   grid-column: 3;
   width: 32px;
   height: 32px;
@@ -120,7 +151,12 @@
   transition: background-color var(--sc-dur-fast) ease, color var(--sc-dur-fast) ease;
 }
 
-.sc-call-toast__close:hover {
+.sc-call-toast__grip {
+  cursor: grab;
+}
+
+.sc-call-toast__close:hover,
+.sc-call-toast__grip:hover {
   background: color-mix(in srgb, var(--sc-text-primary) 10%, transparent);
   color: var(--sc-text-primary);
 }
@@ -192,6 +228,7 @@
 }
 
 .sc-call-toast__close:focus-visible,
+.sc-call-toast__grip:focus-visible,
 .sc-call-toast__action:focus-visible {
   outline: 2px solid var(--sc-focus-ring, var(--sc-accent));
   outline-offset: 2px;
@@ -234,8 +271,10 @@
   }
 
   .sc-call-toast-region,
+  .sc-call-toast-region[data-motion='glide'],
   .sc-call-toast__action,
-  .sc-call-toast__close {
+  .sc-call-toast__close,
+  .sc-call-toast__grip {
     transition: none;
   }
 }
@@ -280,7 +319,8 @@
     line-height: 1.35;
   }
 
-  .sc-call-toast__close {
+  .sc-call-toast__close,
+  .sc-call-toast__grip {
     width: 28px;
     height: 28px;
     margin: 2px -2px 0 0;

@@ -1,7 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { IconType } from 'react-icons';
-import { LuAppWindow, LuArrowRightLeft, LuCircleAlert, LuMonitorPause, LuShieldAlert, LuSmartphone, LuX } from 'react-icons/lu';
+import { LuAppWindow, LuArrowRightLeft, LuCircleAlert, LuGripVertical, LuMonitorPause, LuShieldAlert, LuSmartphone, LuX } from 'react-icons/lu';
+import { useDraggablePosition } from '@hooks/useDraggablePosition';
 import { translate } from '@lib/i18n/app-i18n';
 import { translateErrorPayload } from '@lib/api/api-error';
 import { useCall } from '../call-context';
@@ -10,6 +11,8 @@ import { usePresence } from './use-presence';
 import '../styles/call-notices.css';
 
 const NOTICE_TIMEOUT_MS = 7000;
+const OTHER_DEVICE_ID = 'other-device';
+const POSITION_STORAGE_KEY = 'chatCallNoticePosition';
 
 type ToastTone = 'info' | 'danger' | 'warning';
 
@@ -59,7 +62,7 @@ export function CallNotices() {
     toast = { id: 'paused', tone: 'warning', role: 'status', icon: LuMonitorPause, text: t('calls.share.pausedSharer') };
   } else if (call.snapshot.otherDevice && state.phase === 'idle') {
     toast = {
-      id: 'other-device',
+      id: OTHER_DEVICE_ID,
       tone: 'info',
       role: 'status',
       icon: LuSmartphone,
@@ -87,6 +90,8 @@ export function CallNotices() {
     lastRef.current = toast;
   }
   const shown = toast ?? lastRef.current;
+  const movable = shown?.id === OTHER_DEVICE_ID;
+  const drag = useDraggablePosition(POSITION_STORAGE_KEY, movable);
   if (!isMounted(stage) || !shown) {
     return null;
   }
@@ -94,28 +99,43 @@ export function CallNotices() {
   const overCall = state.phase !== 'idle' && !call.minimized;
 
   return (
-    <div className="sc-call-toast-region" data-over-call={overCall}>
+    <>
+      {movable && <div ref={drag.areaRef} className="sc-call-toast-bounds" aria-hidden="true" />}
       <div
-        key={shown.id}
-        role={shown.role}
-        className={`sc-call-toast${shown.actions ? ' sc-call-toast--actions' : ''}`}
-        data-tone={shown.tone}
-        data-state={toast ? stage : 'exiting'}
+        ref={drag.elementRef}
+        className="sc-call-toast-region"
+        data-over-call={overCall && !drag.placed}
+        data-motion={drag.motion ?? undefined}
+        style={drag.style}
+        {...drag.dragProps}
       >
-        <span className="sc-call-toast__icon" aria-hidden="true">
-          <Icon size={18} />
-        </span>
-        <div className="sc-call-toast__body">
-          {shown.title && <strong className="sc-call-toast__title">{shown.title}</strong>}
-          <span className="sc-call-toast__text">{shown.text}</span>
+        <div
+          key={shown.id}
+          role={shown.role}
+          className={`sc-call-toast${shown.actions ? ' sc-call-toast--actions' : ''}${movable ? ' sc-call-toast--movable' : ''}`}
+          data-tone={shown.tone}
+          data-state={toast ? stage : 'exiting'}
+        >
+          <span className="sc-call-toast__icon" aria-hidden="true">
+            <Icon size={18} />
+          </span>
+          <div className="sc-call-toast__body">
+            {shown.title && <strong className="sc-call-toast__title">{shown.title}</strong>}
+            <span className="sc-call-toast__text">{shown.text}</span>
+          </div>
+          {movable && (
+            <button type="button" className="sc-call-toast__grip" aria-label={t('calls.otherDeviceMove')} title={t('calls.otherDeviceMove')} {...drag.handleProps}>
+              <LuGripVertical size={16} aria-hidden="true" />
+            </button>
+          )}
+          {shown.onClose && (
+            <button type="button" onClick={shown.onClose} className="sc-call-toast__close" aria-label={t('calls.close')} title={t('calls.close')}>
+              <LuX size={16} aria-hidden="true" />
+            </button>
+          )}
+          {shown.actions && <div className="sc-call-toast__actions">{shown.actions}</div>}
         </div>
-        {shown.onClose && (
-          <button type="button" onClick={shown.onClose} className="sc-call-toast__close" aria-label={t('calls.close')} title={t('calls.close')}>
-            <LuX size={16} aria-hidden="true" />
-          </button>
-        )}
-        {shown.actions && <div className="sc-call-toast__actions">{shown.actions}</div>}
       </div>
-    </div>
+    </>
   );
 }
