@@ -488,6 +488,41 @@ describe('start and join', () => {
   });
 });
 
+describe('incoming rings', () => {
+  function ring(callId: string, afterMs: number): void {
+    socket.serverEmit('group-call:incoming', { callId, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + afterMs).toISOString() });
+  }
+
+  it('lists a ringing call and drops it when the ring ends, expires or the call ends', () => {
+    const c = build();
+    ring(CALL_ID, 45_000);
+    ring(OTHER_CALL_ID, 45_000);
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID, OTHER_CALL_ID]);
+    expect(c.getSnapshot().incoming[0]).toMatchObject({ roomId: 'room-1', kind: 'video', invitedBy: 'bob' });
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([OTHER_CALL_ID]);
+    vi.advanceTimersByTime(45_001);
+    expect(c.getSnapshot().incoming).toEqual([]);
+    ring(CALL_ID, 45_000);
+    socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'completed', endedAt: NOW_ISO });
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
+
+  it('removes the ring when declining or joining and ignores rings that already expired', async () => {
+    const c = build();
+    ring(CALL_ID, 45_000);
+    c.decline(CALL_ID);
+    expect(c.getSnapshot().incoming).toEqual([]);
+    expect(socket.emitted('group-call:decline')).toEqual([{ callId: CALL_ID }]);
+    ring(OTHER_CALL_ID, 45_000);
+    await c.join(OTHER_CALL_ID);
+    expect(c.getSnapshot().incoming).toEqual([]);
+    c.leave();
+    ring(CALL_ID, -1);
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
+});
+
 describe('heartbeat', () => {
   it('reports the relay flag only for a direct route', async () => {
     await active();

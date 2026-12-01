@@ -1,5 +1,9 @@
-export { GroupCallController } from './group-call-controller';
-export type { GroupCallControllerDeps, GroupCallNotice, GroupCallPhase, GroupCallSnapshot } from './group-call-controller';
+export { EMPTY_GROUP_SNAPSHOT, GroupCallController } from './group-call-controller';
+export { createGroupController } from './create-group-controller';
+export { GroupCallContext, isGroupCallRoom, MAX_GROUP_CALL_PARTICIPANTS, useGroupCall } from './group-call-context';
+export type { GroupCallApi } from './group-call-context';
+export { useGroupCallApi } from './use-group-call-api';
+export type { GroupCallControllerDeps, GroupCallNotice, GroupCallPhase, GroupCallSnapshot, GroupIncomingCall } from './group-call-controller';
 export type { GroupParticipant } from './group-call-state';
 export { createGroupMediaEngine } from './group-media-engine';
 export type { GroupEngineIo, GroupMediaEngine, GroupMediaEngineDeps, GroupMediaFailure, GroupMediaSnapshot, GroupRemoteMedia } from './group-media-engine';
