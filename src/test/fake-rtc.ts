@@ -58,6 +58,11 @@ export class FakeTransceiver {
   setCodecPreferences(codecs: Array<{ mimeType: string; sdpFmtpLine?: string }>): void {
     this.codecs = codecs;
   }
+  stopped = false;
+  stop(): void {
+    this.stopped = true;
+    this.direction = 'stopped';
+  }
 }
 
 export class FakeChannel {
@@ -212,5 +217,98 @@ export class FakeConnection {
   setIce(state: string): void {
     this.iceConnectionState = state;
     this.oniceconnectionstatechange?.();
+  }
+}
+
+export const FAKE_SFU_LOCAL_SDP = [
+  'v=0',
+  'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+  'a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+  'a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid',
+  'a=rtpmap:111 opus/48000/2',
+  'a=fmtp:111 minptime=10',
+  '',
+].join('\r\n');
+
+export class FakeSfuConnection extends FakeConnection {
+  private readonly receivingMids = new Set<string>();
+
+  constructor(
+    config: Record<string, unknown> = {},
+    readonly operations: string[] = [],
+  ) {
+    super(config);
+  }
+
+  createOffer(): Promise<RTCSessionDescriptionInit> {
+    this.operations.push('createOffer');
+    return Promise.resolve({ type: 'offer', sdp: FAKE_SFU_LOCAL_SDP });
+  }
+
+  createAnswer(): Promise<RTCSessionDescriptionInit> {
+    this.operations.push('createAnswer');
+    return Promise.resolve({ type: 'answer', sdp: FAKE_SFU_LOCAL_SDP });
+  }
+
+  override setLocalDescription(description?: RTCSessionDescriptionInit): Promise<void> {
+    if (!description) {
+      return super.setLocalDescription();
+    }
+    if (description.type === 'rollback') {
+      return this.rollback();
+    }
+    this.operations.push('setLocalDescription');
+    this.localDescription = { type: description.type, sdp: description.sdp ?? '' };
+    this.localDescriptions.push({ ...this.localDescription });
+    this.signalingState = description.type === 'offer' ? 'have-local-offer' : 'stable';
+    return Promise.resolve();
+  }
+
+  override setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    if (description.type === 'rollback') {
+      return this.rollback();
+    }
+    this.operations.push('setRemoteDescription');
+    const sdp = description.sdp ?? '';
+    const applied = super.setRemoteDescription({ type: description.type, sdp });
+    if (description.type === 'offer') {
+      this.receiveSections(sdp);
+    }
+    return applied;
+  }
+
+  override close(): void {
+    super.close();
+    this.signalingState = 'closed';
+  }
+
+  private rollback(): Promise<void> {
+    this.operations.push('rollback');
+    this.signalingState = 'stable';
+    return Promise.resolve();
+  }
+
+  private receiveSections(sdp: string): void {
+    for (const section of sdp.split(/^(?=m=)/m)) {
+      const kind = /^m=(audio|video)/.exec(section)?.[1];
+      const mid = /^a=mid:(\S+)/m.exec(section)?.[1];
+      if (!kind || !mid) {
+        continue;
+      }
+      if (!/^a=sendonly\r?$/m.test(section)) {
+        this.receivingMids.delete(mid);
+        continue;
+      }
+      if (this.receivingMids.has(mid)) {
+        continue;
+      }
+      this.receivingMids.add(mid);
+      if (!this.transceivers.some((transceiver) => transceiver.mid === mid)) {
+        const transceiver = new FakeTransceiver(kind, null, { direction: 'recvonly' });
+        transceiver.mid = mid;
+        this.transceivers.push(transceiver);
+      }
+      this.fireTrack(mid, { kind });
+    }
   }
 }
