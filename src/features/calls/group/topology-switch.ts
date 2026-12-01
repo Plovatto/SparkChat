@@ -43,6 +43,25 @@ function closeSfu({ sfu }: TopologyInputs): TopologyAction[] {
   return sfu === 'none' ? [] : [{ type: 'close-sfu' }];
 }
 
+function openSfu({ sfu }: TopologyInputs): TopologyAction[] {
+  return sfu === 'none' || sfu === 'failed' ? [{ type: 'open-sfu' }] : [];
+}
+
+function openDirect({ liveOthers }: TopologyInputs, peerId: string): TopologyAction[] {
+  return liveOthers.includes(peerId) ? [{ type: 'open-direct', peerId }] : [];
+}
+
+function dropStaleDirect(input: TopologyInputs, peerId: string): { actions: TopologyAction[]; current: TopologyInputs } {
+  if (input.direct === 'none' || input.directPeer === peerId) {
+    return { actions: [], current: input };
+  }
+  const route = input.route === 'direct' ? null : input.route;
+  return {
+    actions: [...closeDirect(input), ...routeTo(input, route)],
+    current: { ...input, direct: 'none', directPeer: null, route },
+  };
+}
+
 function planDirect(input: TopologyInputs): TopologyAction[] {
   const [peerId, ...rest] = input.others;
   if (peerId === undefined) {
@@ -51,13 +70,14 @@ function planDirect(input: TopologyInputs): TopologyAction[] {
   if (rest.length > 0) {
     return [];
   }
-  const opening: TopologyAction[] = input.direct === 'none' || input.direct === 'failed' ? [{ type: 'open-direct', peerId }] : [];
-  const routing = input.direct === 'connected' ? routeTo(input, 'direct') : [];
-  return [...opening, ...routing, ...closeSfu(input)];
+  const { actions, current } = dropStaleDirect(input, peerId);
+  const opening = current.direct === 'none' || current.direct === 'failed' ? openDirect(current, peerId) : [];
+  const routing = current.direct === 'connected' ? routeTo(current, 'direct') : [];
+  return [...actions, ...opening, ...routing, ...closeSfu(current)];
 }
 
 function planSfu(input: TopologyInputs): TopologyAction[] {
-  const opening: TopologyAction[] = input.sfu === 'none' ? [{ type: 'open-sfu' }] : [];
+  const opening = openSfu(input);
   const directCarriesMedia = input.direct === 'connected' && input.route !== 'sfu';
   if (!directCarriesMedia) {
     const takeover = input.sfu === 'connected' ? routeTo(input, 'sfu') : [];
@@ -79,12 +99,14 @@ function planReturnToDirect(input: TopologyInputs): TopologyAction[] {
   if (peerId === undefined || rest.length > 0) {
     return [];
   }
-  if (input.direct === 'connected') {
-    return [...routeTo(input, 'direct'), ...reportReady(input, 'direct')];
+  const { actions, current } = dropStaleDirect(input, peerId);
+  const reload = [...actions, ...openSfu(current)];
+  if (current.direct === 'connected') {
+    return [...reload, ...routeTo(current, 'direct'), ...reportReady(current, 'direct')];
   }
-  const fallback = input.sfu === 'connected' ? routeTo(input, 'sfu') : [];
-  const opening: TopologyAction[] = input.direct === 'none' ? [{ type: 'open-direct', peerId }] : [];
-  return [...fallback, ...opening];
+  const fallback = current.sfu === 'connected' ? routeTo(current, 'sfu') : [];
+  const opening = current.direct === 'none' ? openDirect(current, peerId) : [];
+  return [...reload, ...fallback, ...opening];
 }
 
 const PLANNERS: Record<GroupTopologyWire, (input: TopologyInputs) => TopologyAction[]> = {

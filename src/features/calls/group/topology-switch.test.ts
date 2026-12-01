@@ -36,9 +36,27 @@ describe('planTopology with a direct topology', () => {
   });
 
   it('closes the sfu once direct is final', () => {
-    expect(planTopology(pair({ topology: 'direct', direct: 'connected', sfu: 'connected', route: 'direct' }))).toEqual([{ type: 'close-sfu' }]);
+    expect(planTopology(pair({ topology: 'direct', direct: 'connected', directPeer: 'bob', sfu: 'connected', route: 'direct' })))
+      .toEqual([{ type: 'close-sfu' }]);
     expect(planTopology(pair({ topology: 'direct', direct: 'connected', directPeer: 'bob', sfu: 'failed', route: 'sfu' })))
       .toEqual([{ type: 'route', route: 'direct' }, { type: 'close-sfu' }]);
+  });
+
+  it('replaces a link to somebody who is no longer the other participant', () => {
+    expect(planTopology(pair({ topology: 'direct', direct: 'connected', directPeer: 'carol', route: 'direct' })))
+      .toEqual([{ type: 'close-direct' }, { type: 'route', route: null }, { type: 'open-direct', peerId: 'bob' }]);
+    expect(planTopology(pair({ topology: 'direct', direct: 'connecting', directPeer: 'carol' })))
+      .toEqual([{ type: 'close-direct' }, { type: 'open-direct', peerId: 'bob' }]);
+    expect(planTopology(pair({ topology: 'direct', direct: 'connected', directPeer: 'carol', sfu: 'connected', route: 'sfu' })))
+      .toEqual([{ type: 'close-direct' }, { type: 'open-direct', peerId: 'bob' }, { type: 'close-sfu' }]);
+  });
+
+  it('opens a direct link only to a live peer and keeps an existing one', () => {
+    expect(planTopology(pair({ topology: 'direct', liveOthers: [] }))).toEqual([]);
+    expect(planTopology(pair({ topology: 'direct', liveOthers: [], direct: 'failed', directPeer: 'bob' }))).toEqual([]);
+    expect(planTopology(pair({ topology: 'direct', liveOthers: [], direct: 'connected', directPeer: 'bob', route: 'direct' }))).toEqual([]);
+    expect(planTopology(pair({ topology: 'direct', liveOthers: [], direct: 'connected', directPeer: 'carol', route: 'direct' })))
+      .toEqual([{ type: 'close-direct' }, { type: 'route', route: null }]);
   });
 
   it('closes both links and clears the route when nobody else is there', () => {
@@ -87,12 +105,12 @@ describe('planTopology with an sfu topology', () => {
     expect(planTopology(at({ sfu: 'connected', route: 'sfu', readySent: 'sfu' }))).toEqual([]);
   });
 
-  it('leaves a failed sfu link to be restarted by its owner', () => {
-    expect(planTopology(at({ sfu: 'failed', route: 'sfu', readySent: 'sfu' }))).toEqual([]);
+  it('asks to open a failed sfu link again', () => {
+    expect(planTopology(at({ sfu: 'failed', route: 'sfu', readySent: 'sfu' }))).toEqual([{ type: 'open-sfu' }]);
   });
 
   it('does not cut over to an sfu that is no longer connected', () => {
-    expect(planTopology(upgrading({ sfu: 'failed', cutoverExpired: true }))).toEqual([]);
+    expect(planTopology(upgrading({ sfu: 'failed', cutoverExpired: true }))).toEqual([{ type: 'open-sfu' }]);
   });
 
   it('drops the direct attempt when the server returns to sfu', () => {
@@ -125,6 +143,30 @@ describe('planTopology while moving back to direct', () => {
   it('falls back to the SFU route when the direct attempt fails', () => {
     expect(planTopology(downgrading({ direct: 'failed', directPeer: 'bob', route: 'direct' })))
       .toEqual([{ type: 'route', route: 'sfu' }]);
+  });
+
+  it('opens the SFU as a fallback after a reload while still trying direct', () => {
+    for (const sfu of ['none', 'failed'] as const) {
+      expect(planTopology(downgrading({ sfu, route: null }))).toEqual([{ type: 'open-sfu' }, { type: 'open-direct', peerId: 'bob' }]);
+      expect(planTopology(downgrading({ sfu, route: null, direct: 'connecting', directPeer: 'bob' }))).toEqual([{ type: 'open-sfu' }]);
+    }
+  });
+
+  it('replaces a link to somebody who is no longer the other participant', () => {
+    expect(planTopology(downgrading({ direct: 'connected', directPeer: 'carol', route: 'direct' }))).toEqual([
+      { type: 'close-direct' },
+      { type: 'route', route: null },
+      { type: 'route', route: 'sfu' },
+      { type: 'open-direct', peerId: 'bob' },
+    ]);
+    expect(planTopology(downgrading({ direct: 'connected', directPeer: 'carol' })))
+      .toEqual([{ type: 'close-direct' }, { type: 'open-direct', peerId: 'bob' }]);
+  });
+
+  it('opens a direct link only to a live peer and keeps an existing one', () => {
+    expect(planTopology(downgrading({ liveOthers: [] }))).toEqual([]);
+    expect(planTopology(downgrading({ liveOthers: [], direct: 'connected', directPeer: 'bob' })))
+      .toEqual([{ type: 'route', route: 'direct' }, { type: 'ready', topology: 'direct' }]);
   });
 
   it('does not open a direct link without exactly one other participant', () => {
