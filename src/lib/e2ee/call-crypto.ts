@@ -91,7 +91,7 @@ export function zeroEphemeralKeyPair(pair: EphemeralKeyPair): void {
   pair.publicKey.fill(0);
 }
 
-function isBase64Url(value: unknown, minLength: number, maxLength: number): value is string {
+export function isBase64Url(value: unknown, minLength: number, maxLength: number): value is string {
   return typeof value === 'string' && value.length >= minLength && value.length <= maxLength && BASE64URL.test(value);
 }
 
@@ -111,7 +111,7 @@ function isDeviceId(value: unknown): value is string {
   return isBase64Url(value, 11, 11);
 }
 
-function isEphemeralKey(value: unknown): value is string {
+export function isEphemeralKey(value: unknown): value is string {
   return isBase64Url(value, 43, 43);
 }
 
@@ -131,7 +131,7 @@ function canonical(context: string, fields: readonly string[], nonce: string, bo
   return new TextEncoder().encode(`${context}\n${fields.join('\n')}\n${nonce}\n${box}`);
 }
 
-async function sealSigned(
+export async function sealSigned(
   context: string,
   fields: readonly string[],
   body: object,
@@ -150,7 +150,7 @@ async function sealSigned(
   return JSON.stringify(wire);
 }
 
-async function openSigned(
+export async function openSigned(
   context: string,
   fieldsOf: (body: Record<string, unknown>) => string[] | null,
   wire: unknown,
