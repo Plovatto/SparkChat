@@ -89,7 +89,11 @@ export class DirectRoute {
 
   private async open(): Promise<void> {
     const pairing = await this.hooks.pair(this.peerId).catch(() => null);
-    if (!pairing || this.closed) {
+    if (this.closed) {
+      return;
+    }
+    if (!pairing) {
+      this.setStatus('failed');
       return;
     }
     const link = this.hooks.createLink(this.peerId, pairing, {

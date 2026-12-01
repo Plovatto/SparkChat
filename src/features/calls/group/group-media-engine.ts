@@ -8,7 +8,7 @@ import type { FrameCrypto } from './frame-crypto';
 import type { FrameCryptoEvent } from './frame-transform';
 import { otherParticipants, type GroupCallServerState } from './group-call-state';
 import { DirectRoute, type DirectPairing, type DirectRouteHooks } from './group-direct-route';
-import { createKeyExchange, pinnedPeer } from './group-key-exchange';
+import { createKeyExchange } from './group-key-exchange';
 import type { GroupKeyManager } from './group-keys';
 import { GroupLocalMedia, type GroupMediaFailure } from './group-local-media';
 import { DecryptWatch, LinkMeter, SpeakingMeters } from './group-media-meters';
@@ -616,12 +616,15 @@ class GroupMediaRunner implements GroupMediaEngine {
   }
 
   private async pair(peerId: string): Promise<DirectPairing | null> {
-    const peer = await pinnedPeer(this.deps.resolvePeer, peerId);
-    const identity = this.deps.getIdentity();
-    if (!peer) {
-      this.reportUntrusted(peerId);
+    const resolved = await this.deps.resolvePeer(peerId);
+    if ('error' in resolved) {
+      if (resolved.error === 'key-changed') {
+        this.reportUntrusted(peerId);
+      }
+      return null;
     }
-    return peer && identity ? { identity, peer } : null;
+    const identity = this.deps.getIdentity();
+    return identity ? { identity, peer: resolved.peer } : null;
   }
 
   private openDirect(call: ActiveCall, peerId: string): void {

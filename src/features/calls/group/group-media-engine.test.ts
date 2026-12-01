@@ -438,6 +438,40 @@ describe('group media engine topology', () => {
     expect(emitted('group-call:signal')).toEqual([]);
   });
 
+  it('retries pairing after an unverifiable peer without reporting it untrusted', async () => {
+    const untrusted: string[] = [];
+    const resolvePeer = vi.fn<GroupMediaEngineDeps['resolvePeer']>(() => Promise.resolve({ error: 'unverifiable' }));
+    const { engine, directs } = await begin({ resolvePeer });
+    engine.onUntrusted((userId) => untrusted.push(userId));
+
+    engine.applyState(direct2);
+    await flush();
+    expect(directs).toEqual([]);
+
+    resolvePeer.mockResolvedValue({ peer: { publicKey: 'peer-key', signingPublicKey: 'peer-signing' } });
+    engine.applyState(direct2);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(resolvePeer).toHaveBeenCalledTimes(2);
+    expect(directs).toHaveLength(1);
+    expect(untrusted).toEqual([]);
+  });
+
+  it('keeps resolving a peer whose key changed and reports it untrusted once', async () => {
+    const untrusted: string[] = [];
+    const resolvePeer = vi.fn<GroupMediaEngineDeps['resolvePeer']>(() => Promise.resolve({ error: 'key-changed' }));
+    const { engine } = await begin({ resolvePeer });
+    engine.onUntrusted((userId) => untrusted.push(userId));
+
+    engine.applyState(direct2);
+    await flush();
+    engine.applyState(direct2);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(resolvePeer.mock.calls.length).toBeGreaterThan(1);
+    expect(untrusted).toEqual(['bob']);
+  });
+
   it('sends direct signals through the socket', async () => {
     const { direct, emitted } = await onDirect();
     direct().options.sendEnvelope('envelope-1');
