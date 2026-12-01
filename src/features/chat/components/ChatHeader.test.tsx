@@ -18,6 +18,7 @@ vi.mock('@features/profile-photos/components/Avatar', () => ({
 
 vi.mock('@features/calls', () => ({
   useOptionalCall: () => null,
+  useGroupCall: () => ({ active: false }),
 }));
 
 vi.mock('@features/rooms', async () => import('@features/rooms/utils/room-display'));

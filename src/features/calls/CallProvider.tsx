@@ -1,7 +1,9 @@
 import { useBackLayer } from '@hooks/useBackLayer';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren, type ReactNode } from 'react';
 import { isAssistantRoom } from '@features/chat/utils/assistant';
+import { getRoomDisplayName } from '@features/rooms';
 import { translate } from '@lib/i18n/app-i18n';
+import type { SessionAuth } from '@lib/api/session-auth';
 import { getCurrentIdentity } from '@lib/e2ee';
 import type { CallKind } from '@lib/e2ee/call-crypto';
 import { useSocket, type RoomSummary } from '@lib/socket';
@@ -10,6 +12,8 @@ import { CallContext, LocalSpeakingContext, type CallApi, type PeerDisplay } fro
 import { CallAudio } from './components/CallAudio';
 import { CallMiniBar } from './components/CallMiniBar';
 import { CallNotices } from './components/CallNotices';
+import { GroupCallLayer } from './components/GroupCallLayer';
+import { createGroupController, GroupCallContext, useGroupCallApi, type GroupCallController } from './group';
 import { CallScreen } from './components/lazy-call-screen';
 import { IncomingCallModal } from './components/IncomingCallModal';
 import { CallController, EMPTY_CALL_SNAPSHOT, type CallSocket } from './lib/call-controller';
@@ -39,6 +43,7 @@ import './styles/call-bar.css';
 
 interface CallProviderProps {
   rooms: RoomSummary[];
+  auth: SessionAuth;
   onScreenCoverChange?: (covering: boolean, uncover: () => void) => void;
 }
 
@@ -51,9 +56,13 @@ function isBlocked(room: RoomSummary): boolean {
   return room.userBlocked || room.isBlockedBy || room.isMutuallyBlocked;
 }
 
-export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWithChildren<CallProviderProps>) {
+export function CallProvider({ rooms, auth, onScreenCoverChange, children }: PropsWithChildren<CallProviderProps>) {
   const { socket } = useSocket();
   const [controller, setController] = useState<CallController | null>(null);
+  const [groupController, setGroupController] = useState<GroupCallController | null>(null);
+  const oneToOneLiveRef = useRef(false);
+  const authRef = useRef(auth);
+  authRef.current = auth;
   const [minimized, setMinimized] = useState(false);
   const [streamVolume, setStreamVolume] = useState(1);
   const [sharePreviewHidden, setSharePreviewHidden] = useState(false);
@@ -108,10 +117,16 @@ export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWith
       tabDevice: () => tabDeviceToken(),
     });
     setController(instance);
+    const groupTabs = createBrowserTabOwnership();
+    const groupInstance = createGroupController({ socket, getAuth: () => authRef.current, tabs: groupTabs, isOneToOneLive: () => oneToOneLiveRef.current });
+    setGroupController(groupInstance);
     return () => {
       instance.dispose();
       tabs.dispose();
       setController(null);
+      groupInstance.dispose();
+      setGroupController(null);
+      groupTabs.dispose();
     };
   }, [socket]);
 
@@ -124,8 +139,20 @@ export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWith
 
   const snapshot = useSyncExternalStore(controller ? controller.subscribe : noopSubscribe, controller ? controller.getSnapshot : emptySnapshot);
   const phase = snapshot.state.phase;
-  useBackLayer(phase !== 'idle', noopBack, undefined, true);
-  const coversChat = !minimized && phase !== 'idle' && phase !== 'incoming-ringing';
+  oneToOneLiveRef.current = phase !== 'idle' && phase !== 'ended';
+  const leaveMinimized = useCallback(() => setMinimized(false), []);
+  const roomTitle = useCallback((roomId: string | null) => {
+    const room = roomsRef.current.find((candidate) => candidate.id === roomId);
+    return room ? getRoomDisplayName(room, getCurrentIdentity()?.userId ?? '') : '';
+  }, []);
+  const groupApi = useGroupCallApi({ controller: groupController, roomTitle, onEnter: leaveMinimized });
+  useEffect(() => {
+    if (groupApi.active && phase === 'incoming-ringing') {
+      controller?.decline();
+    }
+  }, [groupApi.active, phase, controller]);
+  useBackLayer(phase !== 'idle' || groupApi.active, noopBack, undefined, true);
+  const coversChat = groupApi.active || (!minimized && phase !== 'idle' && phase !== 'incoming-ringing');
 
   useEffect(() => {
     onScreenCoverChange?.(coversChat, () => setMinimized(true));
@@ -342,8 +369,8 @@ export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWith
     snapshot,
     minimized,
     setMinimized,
-    canCall: (room) => snapshot.enabled && room.type === 'private' && !isAssistantRoom(room) && !isBlocked(room),
-    startCall: (room, kind) => startCallInRoom(room.id, kind),
+    canCall: (room) => (snapshot.enabled && room.type === 'private' && !isAssistantRoom(room) && !isBlocked(room)) || groupApi.canStart(room),
+    startCall: (room, kind) => (room.type === 'private' ? startCallInRoom(room.id, kind) : groupApi.start(room.id, kind)),
     startCallInRoom,
     accept: () => {
       primeCallAudio();
@@ -403,6 +430,7 @@ export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWith
 
   return (
     <CallContext value={api}>
+      <GroupCallContext value={groupApi}>
       <LocalSpeakingScope stream={snapshot.localStream} voiceTrack={snapshot.voiceTrack} enabled={(phase === 'active' || phase === 'reconnecting') && !snapshot.muted} muted={snapshot.muted}>
         {children}
         <div ref={mediaRootRef} style={{ display: 'contents' }}>
@@ -425,6 +453,8 @@ export function CallProvider({ rooms, onScreenCoverChange, children }: PropsWith
           />
         )}
       </LocalSpeakingScope>
+      <GroupCallLayer />
+      </GroupCallContext>
     </CallContext>
   );
 }

@@ -40,6 +40,15 @@ export type GroupCallNotice =
   | 'untrusted-participant'
   | 'server-error';
 
+export interface GroupIncomingCall {
+  callId: string;
+  origin: GroupCallOriginWire;
+  roomId: string | null;
+  kind: CallKind;
+  invitedBy: string;
+  ringExpiresAt: number;
+}
+
 export interface GroupCallSnapshot {
   phase: GroupCallPhase;
   callId: string | null;
@@ -52,6 +61,7 @@ export interface GroupCallSnapshot {
   endReason: GroupCallEndReasonWire | GroupCallLeftReasonWire | null;
   notice: { kind: GroupCallNotice; code?: string } | null;
   untrusted: string[];
+  incoming: GroupIncomingCall[];
   groupsEnabled: boolean;
   supported: boolean;
   media: GroupMediaSnapshot;
@@ -140,11 +150,14 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
     endReason: null,
     notice: null,
     untrusted: [],
+    incoming: [],
     groupsEnabled,
     supported,
     media: IDLE_MEDIA,
   };
 }
+
+export const EMPTY_GROUP_SNAPSHOT: GroupCallSnapshot = idleSnapshot(false, false);
 
 function mediaKey(engine: GroupMediaEngine): string {
   return JSON.stringify(engine.mediaState());
@@ -156,6 +169,7 @@ export class GroupCallController {
   private readonly detach: Array<() => void> = [];
   private readonly callKinds = new Map<string, CallKind>();
   private readonly closedCallIds = new Set<string>();
+  private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private snapshot: GroupCallSnapshot;
   private session: Session | null = null;
   private preparing = false;
@@ -193,6 +207,7 @@ export class GroupCallController {
   }
 
   join(callId: string): Promise<void> {
+    this.removeIncoming(callId);
     return this.enter(() =>
       Promise.resolve<Entry>({
         callId,
@@ -206,6 +221,7 @@ export class GroupCallController {
   }
 
   decline(callId: string): void {
+    this.removeIncoming(callId);
     this.deps.socket.emit('group-call:decline', { callId });
   }
 
@@ -248,7 +264,7 @@ export class GroupCallController {
       this.update({ notice: null });
       return;
     }
-    this.update(idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported));
+    this.update({ ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported), incoming: this.snapshot.incoming });
   }
 
   dispose(): void {
@@ -257,6 +273,10 @@ export class GroupCallController {
     }
     this.disposed = true;
     this.listeners.clear();
+    for (const timer of this.ringTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.ringTimers.clear();
     this.leave();
     for (const undo of this.detach.splice(0)) {
       undo();
@@ -275,6 +295,7 @@ export class GroupCallController {
     const handlers: Array<[string, (...args: never[]) => void]> = [
       ['call:config', (payload: { groups?: unknown }) => this.update({ groupsEnabled: payload.groups === true })],
       ['group-call:incoming', (payload: GroupCallIncomingPayload) => this.onIncoming(payload)],
+      ['group-call:ring-ended', (payload: { callId: string }) => this.removeIncoming(payload.callId)],
       ['group-call:state', (payload: unknown) => this.onState(payload)],
       ['group-call:keys', (payload: unknown) => this.onKeys(payload)],
       ['group-call:signal', (payload: { callId: string; from: string; envelope: string }) => this.sessionFor(payload.callId)?.engine.receiveSignal(payload.from, payload.envelope)],
@@ -458,8 +479,33 @@ export class GroupCallController {
   }
 
   private onIncoming(payload: GroupCallIncomingPayload): void {
-    if (isCallKind(payload.kind)) {
-      this.rememberKind(payload.callId, payload.kind);
+    if (!isCallKind(payload.kind)) {
+      return;
+    }
+    this.rememberKind(payload.callId, payload.kind);
+    const ringExpiresAt = Date.parse(payload.ringExpiresAt);
+    if (this.session || !Number.isFinite(ringExpiresAt) || ringExpiresAt <= this.deps.now()) {
+      return;
+    }
+    const { callId, origin, roomId, kind, invitedBy } = payload;
+    const incoming = this.snapshot.incoming.filter((entry) => entry.callId !== callId);
+    this.update({ incoming: [...incoming, { callId, origin, roomId, kind, invitedBy, ringExpiresAt }] });
+    this.scheduleRingExpiry(callId, ringExpiresAt - this.deps.now());
+  }
+
+  private scheduleRingExpiry(callId: string, delay: number): void {
+    clearTimeout(this.ringTimers.get(callId));
+    this.ringTimers.set(
+      callId,
+      setTimeout(() => this.removeIncoming(callId), delay),
+    );
+  }
+
+  private removeIncoming(callId: string): void {
+    clearTimeout(this.ringTimers.get(callId));
+    this.ringTimers.delete(callId);
+    if (this.snapshot.incoming.some((entry) => entry.callId === callId)) {
+      this.update({ incoming: this.snapshot.incoming.filter((entry) => entry.callId !== callId) });
     }
   }
 
@@ -538,6 +584,7 @@ export class GroupCallController {
   }
 
   private onEnded(payload: { callId: string; reason: unknown }): void {
+    this.removeIncoming(payload.callId);
     const session = this.sessionFor(payload.callId);
     if (!session) {
       return;

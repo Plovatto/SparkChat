@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card, Col, Container, Row } from 'react-bootstrap';
 import { useTranslation } from 'react-i18next';
 import { LuWifiOff } from 'react-icons/lu';
@@ -308,6 +308,7 @@ function ChatShell({ user, onUserUpdate, onLogout }: ChatShellProps) {
   useEffect(() => preloadWhenIdle(DEFERRED_FEATURE_PRELOADS), []);
   const isSidebarCollapsed = isWideLayout && isInfoColumnOpen;
   const { rooms, isLoaded, typingUserIds, recordingUserIds } = useRooms(selectedRoomId, user.id);
+  const callAuth = useMemo(() => ({ userId: user.id, sessionToken: user.sessionToken }), [user.id, user.sessionToken]);
   const [isNewChatOpen, setIsNewChatOpen] = useState(false);
   const openNewChatFromHelp = useCallback(() => setIsNewChatOpen(true), []);
   useHelpOpener('new-group', openNewChatFromHelp);
@@ -526,7 +527,7 @@ function ChatShell({ user, onUserUpdate, onLogout }: ChatShellProps) {
   }
 
   return (
-    <CallProvider rooms={rooms} onScreenCoverChange={handleCallCoverChange}>
+    <CallProvider rooms={rooms} auth={callAuth} onScreenCoverChange={handleCallCoverChange}>
     <PwaCallBridge />
     <Container fluid className="chat-shell-container" style={{ padding: 0 }}>
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: '10px' }}>
