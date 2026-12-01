@@ -381,6 +381,21 @@ describe('group media engine topology', () => {
     expect(peer.screenTracks).toHaveLength(1);
   });
 
+  it('turns movie mode off when the direct link is dropped for a retry', async () => {
+    const { engine, direct, directs, deps } = await onDirect();
+    await engine.setScreen(true);
+    expect(await engine.setMovieMode(true)).toBe(true);
+    const peer = direct().peer;
+
+    direct().fail();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(directs).toHaveLength(2);
+    expect(engine.getSnapshot().movieMode).toBe(false);
+    expect(peer.movieCalls).toEqual([true, false]);
+    expect(vi.mocked(deps.applyShareConstraints).mock.calls.at(-1)?.[1]).toBe(false);
+  });
+
   it('cuts over after the timeout when no sfu media from the direct peer decrypts', async () => {
     const { engine, sfu, direct } = await onDirect();
     engine.applyState({ ...sfu3, epoch: 2 });

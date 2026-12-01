@@ -496,11 +496,17 @@ class GroupMediaRunner implements GroupMediaEngine {
   private setRoute(call: ActiveCall, route: MediaRoute): void {
     call.route = route;
     this.meter.reset();
-    if (route !== 'direct' && this.media.movieMode) {
+    if (route !== 'direct') {
+      this.dropMovie(call);
+    }
+    this.changed();
+  }
+
+  private dropMovie(call: ActiveCall): void {
+    if (this.media.movieMode) {
       this.media.movieMode = false;
       void this.applyMovie(call, false);
     }
-    this.changed();
   }
 
   private async applyMovie(call: ActiveCall, movie: boolean): Promise<void> {
@@ -670,9 +676,9 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (!route) {
       return;
     }
+    this.dropMovie(call);
     call.direct = null;
     route.close();
-    this.media.movieMode = false;
     this.changed();
   }
 
