@@ -437,15 +437,27 @@ export class SfuSession {
   }
 
   private async closeTracks(connection: RTCPeerConnection, mids: string[], transceivers: RTCRtpTransceiver[], onClosed?: () => void): Promise<void> {
-    await this.rollingBack(connection, async () => {
-      for (const transceiver of transceivers) {
-        transceiver.direction = 'inactive';
+    const previous = transceivers.map((transceiver) => transceiver.direction);
+    let accepted = false;
+    try {
+      await this.rollingBack(connection, async () => {
+        for (const transceiver of transceivers) {
+          transceiver.direction = 'inactive';
+        }
+        const offer: RTCSessionDescriptionInit | null = transceivers.length > 0 ? { type: 'offer', sdp: await createLocalOffer(connection) } : null;
+        const response = await this.whileCurrent(connection, this.options.api.close({ mids, ...(offer ? { sessionDescription: offer } : {}) }));
+        accepted = true;
+        onClosed?.();
+        await this.settle(connection, response);
+      });
+    } catch (error) {
+      if (!accepted) {
+        transceivers.forEach((transceiver, index) => {
+          transceiver.direction = previous[index] ?? transceiver.direction;
+        });
       }
-      const offer: RTCSessionDescriptionInit | null = transceivers.length > 0 ? { type: 'offer', sdp: await createLocalOffer(connection) } : null;
-      const response = await this.whileCurrent(connection, this.options.api.close({ mids, ...(offer ? { sessionDescription: offer } : {}) }));
-      onClosed?.();
-      await this.settle(connection, response);
-    });
+      throw error;
+    }
   }
 
   private async closeHeldPulls(connection: RTCPeerConnection, mids: string[]): Promise<void> {

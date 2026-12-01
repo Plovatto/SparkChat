@@ -525,6 +525,21 @@ describe('sfu session close of tracks', () => {
   });
 
   it('keeps the pulls when one by one closing fails for another reason', async () => {
+  it('restores the previous directions when the server refuses a close', async () => {
+    const { session, api, pc } = await started();
+    await session.publish('camera', cam);
+    await session.pull([bobAudio]);
+    api.close.mockRejectedValue(apiError('groupCall.sfuFailed'));
+
+    await expect(session.closePulls(['3'])).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+    await expect(session.unpublish('camera')).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+
+    expect(pc().transceivers.map((transceiver) => [transceiver.mid, transceiver.direction])).toEqual([
+      ['0', 'sendonly'],
+      ['3', 'recvonly'],
+    ]);
+  });
+
     const { session, api, closedMids } = await started();
     api.pull.mockResolvedValueOnce(pulled([{ userId: 'bob', kind: 'audio', mid: '3' }, { userId: 'carol', kind: 'camera', mid: '4' }]));
     await session.pull([bobAudio, carolCamera]);
