@@ -207,6 +207,18 @@ export interface CallControllerDeps {
   releaseWakeLock: () => void;
   now: () => number;
   tabDevice?: () => string;
+  groupCapable?: () => boolean;
+}
+
+export interface HandedOverCall {
+  callId: string;
+  kind: CallKind;
+  peerId: string;
+  media: LocalMedia | null;
+  screen: MediaStream | null;
+  peerSession: PeerSessionLike | null;
+  remoteStream: MediaStream | null;
+  release: () => void;
 }
 
 export interface NotificationCallAction {
@@ -947,6 +959,40 @@ export class CallController {
     }
     this.session?.peerSession?.sendControl({ t: 'hangup' });
     this.machine.dispatch({ type: 'hangup-local', callId: state.callId });
+  }
+
+  handOverToGroup(fromCallId: string): HandedOverCall | null {
+    const session = this.session;
+    if (!session || session.callId !== fromCallId || !isCallLive(this.machine.getState())) {
+      return null;
+    }
+    const handed = this.detachMedia(session);
+    this.machine.dispatch({ type: 'remote-ended', callId: fromCallId, reason: 'completed' });
+    this.machine.dispatch({ type: 'dismiss' });
+    return handed;
+  }
+
+  private detachMedia(session: Session): HandedOverCall {
+    const { callId, kind, peerId, media, screen, shareAudio, peerSession } = session;
+    const voice = this.voice;
+    this.voice = null;
+    session.media = null;
+    session.screen = null;
+    session.shareAudio = null;
+    session.peerSession = null;
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      peerSession?.close();
+      voice?.close();
+      shareAudio?.stop();
+      this.deps.stopMedia(media?.stream ?? null);
+      this.deps.stopMedia(screen);
+    };
+    return { callId, kind, peerId, media, screen, peerSession, remoteStream: this.snapshot.remoteStream, release };
   }
 
   dismissNotice(): void {
@@ -2151,6 +2197,9 @@ export class CallController {
       localStream: this.levelVoice(session.media?.stream ?? null),
       sendSignal: (type, payload) => this.sendSignal(session, type, payload),
       refreshIceServers: async () => {
+        if (this.session !== session) {
+          return null;
+        }
         try {
           const refreshed = await this.requestIce(session);
           return refreshed ? { iceServers: toIceServers(refreshed), degrade: toDegrade(refreshed.degrade) } : null;
@@ -2278,7 +2327,14 @@ export class CallController {
     }
     const relayed = this.reportableRoute(callId);
     const media = this.reportableMedia(callId);
-    this.deps.socket.emit('call:heartbeat', { callId, ...(relayed === null ? {} : { relayed }), ...(media ? { media } : {}), ...this.deviceField() });
+    const groups = this.deps.groupCapable?.() === true;
+    this.deps.socket.emit('call:heartbeat', {
+      callId,
+      ...(relayed === null ? {} : { relayed }),
+      ...(media ? { media } : {}),
+      ...(groups ? { groups } : {}),
+      ...this.deviceField(),
+    });
     if (relayed === false) {
       this.session?.peerSession?.dropRelayCredentials();
     }

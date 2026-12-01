@@ -1061,6 +1061,51 @@ describe('server events', () => {
   });
 });
 
+interface FakeLeveler extends VoiceLeveler {
+  inputs: unknown[];
+  volumes: number[];
+  mutes: boolean[];
+  lights: boolean[];
+  closed: number;
+}
+
+function micMedia() {
+  const mic = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
+  const tracks: unknown[] = [mic];
+  const stream = {
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks.filter((track) => (track as { kind: string }).kind === 'audio'),
+    getVideoTracks: () => [],
+    addTrack: (track: unknown) => tracks.push(track),
+    removeTrack: (track: unknown) => tracks.splice(tracks.indexOf(track), 1),
+  } as unknown as MediaStream;
+  return { mic, stream };
+}
+
+function fakeLeveler(processed: boolean): FakeLeveler {
+  const output = { kind: 'audio', id: 'leveled', enabled: true } as unknown as MediaStreamTrack;
+  const sendStream = { id: 'send', getAudioTracks: () => [output] } as unknown as MediaStream;
+  const leveler: FakeLeveler = {
+    track: output,
+    processed,
+    inputs: [],
+    volumes: [],
+    mutes: [],
+    lights: [],
+    closed: 0,
+    sendStream: () => sendStream,
+    setInput: (track) => {
+      leveler.inputs.push(track);
+      return output;
+    },
+    setVolume: (volume) => void leveler.volumes.push(volume),
+    setMuted: (muted) => void leveler.mutes.push(muted),
+    setLight: (light) => void leveler.lights.push(light),
+    close: () => void (leveler.closed += 1),
+  };
+  return leveler;
+}
+
 function screenStream(withAudio = true) {
   const listeners: Array<[string, () => void]> = [];
   const video = {
@@ -2096,51 +2141,6 @@ describe('running in the background', () => {
 });
 
 describe('voice leveling', () => {
-  interface FakeLeveler extends VoiceLeveler {
-    inputs: unknown[];
-    volumes: number[];
-    mutes: boolean[];
-    lights: boolean[];
-    closed: number;
-  }
-
-  function micMedia() {
-    const mic = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
-    const tracks: unknown[] = [mic];
-    const stream = {
-      getTracks: () => tracks,
-      getAudioTracks: () => tracks.filter((track) => (track as { kind: string }).kind === 'audio'),
-      getVideoTracks: () => [],
-      addTrack: (track: unknown) => tracks.push(track),
-      removeTrack: (track: unknown) => tracks.splice(tracks.indexOf(track), 1),
-    } as unknown as MediaStream;
-    return { mic, stream };
-  }
-
-  function fakeLeveler(processed: boolean): FakeLeveler {
-    const output = { kind: 'audio', id: 'leveled', enabled: true } as unknown as MediaStreamTrack;
-    const sendStream = { id: 'send', getAudioTracks: () => [output] } as unknown as MediaStream;
-    const leveler: FakeLeveler = {
-      track: output,
-      processed,
-      inputs: [],
-      volumes: [],
-      mutes: [],
-      lights: [],
-      closed: 0,
-      sendStream: () => sendStream,
-      setInput: (track) => {
-        leveler.inputs.push(track);
-        return output;
-      },
-      setVolume: (volume) => void leveler.volumes.push(volume),
-      setMuted: (muted) => void leveler.mutes.push(muted),
-      setLight: (light) => void leveler.lights.push(light),
-      close: () => void (leveler.closed += 1),
-    };
-    return leveler;
-  }
-
   async function leveledCall(processed = true) {
     const media = micMedia();
     const levelers: FakeLeveler[] = [];
@@ -3535,5 +3535,147 @@ describe('same tab recovery and glare', () => {
     void w.a.controller.startCall({ roomId: 'room-1', peerId: 'bob', kind: 'voice' });
     await settle();
     expect(w.b.socket.sent('call:accept')).toEqual([]);
+  });
+});
+
+describe('group capability and hand-over', () => {
+  function trackedMedia() {
+    const camera = screenStream();
+    const share = screenStream();
+    const leveler = fakeLeveler(true);
+    const stopped: MediaStream[] = [];
+    const shareAudio = { stops: 0 };
+    const releaseWakeLock = vi.fn();
+    const overrides: Partial<CallControllerDeps> = {
+      acquireMedia: () => Promise.resolve({ stream: camera.stream, cameraFailed: false }),
+      acquireScreen: () => Promise.resolve(share.stream),
+      createShareAudio: (track) => ({ track, controllable: true, setVolume: () => undefined, stop: () => void (shareAudio.stops += 1) }),
+      createVoiceLeveler: () => leveler,
+      stopMedia: (stream) => {
+        if (stream) {
+          stopped.push(stream);
+        }
+      },
+      releaseWakeLock,
+    };
+    return { camera, share, leveler, stopped, shareAudio, releaseWakeLock, overrides };
+  }
+
+  async function sharingCall() {
+    const media = trackedMedia();
+    const w = await world({ alice: media.overrides });
+    await connectCall(w, 'video');
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    const remoteStream = {} as MediaStream;
+    peer.options.onRemoteStream(remoteStream);
+    await w.a.controller.toggleScreenShare();
+    const callId = w.a.controller.getSnapshot().state.callId!;
+    return { w, media, peer, remoteStream, callId };
+  }
+
+  it('sends groups: true on heartbeats only when the client can do group calls', async () => {
+    const w = await world({ alice: { groupCapable: () => true }, bob: { groupCapable: () => false } });
+    w.a.socket.connected = true;
+    w.b.socket.connected = true;
+    await connectCall(w);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+
+    expect(w.a.socket.emitted('call:heartbeat').at(-1)).toMatchObject({ groups: true });
+    expect(w.b.socket.emitted('call:heartbeat').at(-1)).toBeDefined();
+    expect(w.b.socket.emitted('call:heartbeat').at(-1)).not.toHaveProperty('groups');
+
+    const plain = await world();
+    plain.a.socket.connected = true;
+    await connectCall(plain);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+
+    expect(plain.a.socket.emitted('call:heartbeat').at(-1)).toBeDefined();
+    expect(plain.a.socket.emitted('call:heartbeat').at(-1)).not.toHaveProperty('groups');
+  });
+
+  it('hands the live media over and goes idle without stopping or closing anything', async () => {
+    const { w, media, peer, remoteStream, callId } = await sharingCall();
+
+    const handed = w.a.controller.handOverToGroup(callId);
+
+    expect(handed).toMatchObject({ callId, kind: 'video', peerId: 'bob' });
+    expect(handed!.media?.stream).toBe(media.camera.stream);
+    expect(handed!.screen).toBe(media.share.stream);
+    expect(handed!.peerSession).toBe(peer);
+    expect(handed!.remoteStream).toBe(remoteStream);
+    expect(w.a.controller.getSnapshot()).toMatchObject({
+      state: { phase: 'idle' },
+      localStream: null,
+      remoteStream: null,
+      localScreenStream: null,
+      screenSharing: false,
+      voiceTrack: null,
+    });
+    expect(media.releaseWakeLock).toHaveBeenCalled();
+    expect(w.a.rings.at(-1)).toBe('stop');
+    expect(media.stopped).toEqual([]);
+    expect(media.shareAudio.stops).toBe(0);
+    expect(media.leveler.closed).toBe(0);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('ignores everything that follows for the handed-over call', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    w.a.socket.connected = true;
+    w.a.controller.handOverToGroup(callId);
+    const emitted = w.a.socket.emissions.length;
+    const phases: string[] = [];
+    w.a.controller.subscribe(() => phases.push(w.a.controller.getSnapshot().state.phase));
+
+    w.a.socket.serverEmit('call:ended', { callId, reason: 'completed', endedAt: 1 });
+    peer.options.onFatal('late');
+    peer.options.onControl({ t: 'hangup' });
+    peer.options.sendSignal('offer', {});
+    media.share.end();
+    await expect(peer.options.refreshIceServers()).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+
+    expect(phases).toEqual([]);
+    expect(w.a.socket.emissions).toHaveLength(emitted);
+    expect(media.stopped).toEqual([]);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('closes the detached link and stops the detached media on release, once', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    const handed = w.a.controller.handOverToGroup(callId)!;
+    const close = vi.spyOn(peer, 'close');
+
+    handed.release();
+    handed.release();
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(media.stopped).toEqual([media.camera.stream, media.share.stream]);
+    expect(media.shareAudio.stops).toBe(1);
+    expect(media.leveler.closed).toBe(1);
+  });
+
+  it('leaves the handed-over media alone when the controller is disposed', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    w.a.controller.handOverToGroup(callId);
+
+    w.a.controller.dispose();
+
+    expect(media.stopped).toEqual([]);
+    expect(media.leveler.closed).toBe(0);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('refuses a hand-over for another call id or without a live call', async () => {
+    const { w, peer, callId } = await sharingCall();
+
+    expect(w.a.controller.handOverToGroup('other')).toBeNull();
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+
+    w.a.controller.hangup();
+
+    expect(w.a.controller.handOverToGroup(callId)).toBeNull();
+    expect(peer.closed).toBe(true);
   });
 });
