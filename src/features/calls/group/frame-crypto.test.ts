@@ -26,7 +26,7 @@ async function setup() {
   const worker = new FakeWorker();
   const frames = await createFrameCrypto({
     createWorker: () => Promise.resolve(worker as unknown as Worker),
-    createTransform: (_worker, options: FrameTransformOptions) => ({ options }) as unknown as RTCRtpScriptTransform,
+    createTransform: (_worker, options: FrameTransformOptions) => ({ options }),
   });
   return { worker, frames };
 }

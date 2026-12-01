@@ -57,6 +57,14 @@ const mic = mediaTrack('audio');
 const cam = mediaTrack('video');
 const screen = mediaTrack('video');
 
+function closeRequests(api: ReturnType<typeof createApi>) {
+  return api.close.mock.calls.map(([request]) => ({
+    mids: request.mids,
+    type: request.sessionDescription?.type,
+    audioLevel: request.sessionDescription?.sdp?.includes(AUDIO_LEVEL),
+  }));
+}
+
 function createApi(log: string[]) {
   return {
     openSession: vi.fn<SfuApi['openSession']>(() => Promise.resolve({ sessionId: 'session-1' })),
@@ -335,7 +343,7 @@ describe('sfu session pull', () => {
 
     expect(receivers).toEqual([['3', 'audio', 'bob']]);
     expect(remoteTracks).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', track: { kind: 'audio' } }]);
-    expect(api.renegotiate).toHaveBeenCalledWith({ sessionDescription: expect.objectContaining({ type: 'answer' }) });
+    expect(api.renegotiate.mock.calls.map(([request]) => request.sessionDescription.type)).toEqual(['answer']);
     expect(result.missing).toEqual([{ userId: 'carol', kind: 'camera' }]);
     expect(result.opened).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', layer: null }]);
     expect(result.coverageFull).toBe(false);
@@ -469,7 +477,7 @@ describe('sfu session close of tracks', () => {
 
     expect(transceiver(0).direction).toBe('inactive');
     expect(transceiver(0).sender.track).toBeNull();
-    expect(api.close.mock.calls).toEqual([[{ mids: ['0'], sessionDescription: { type: 'offer', sdp: expect.not.stringContaining(AUDIO_LEVEL) } }]]);
+    expect(closeRequests(api)).toEqual([{ mids: ['0'], type: 'offer', audioLevel: false }]);
     expect(log).toEqual(['createOffer', 'setLocalDescription', 'api.close', 'setRemoteDescription']);
     expect(pc().signalingState).toBe('stable');
   });
@@ -494,7 +502,7 @@ describe('sfu session close of tracks', () => {
     await session.closePulls(['3']);
 
     expect(transceiver(0).direction).toBe('inactive');
-    expect(api.close.mock.calls).toEqual([[{ mids: ['3'], sessionDescription: expect.objectContaining({ type: 'offer' }) }]]);
+    expect(closeRequests(api).map(({ mids, type }) => ({ mids, type }))).toEqual([{ mids: ['3'], type: 'offer' }]);
     expect(closedMids).toEqual(['3']);
     expect(session.openPulls()).toEqual([]);
   });

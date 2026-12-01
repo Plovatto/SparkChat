@@ -1,11 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CallCryptoModule from '@lib/e2ee/call-crypto';
-import { newCallId, type EphemeralKeyPair, type PinnedPeer } from '@lib/e2ee/call-crypto';
-import type { CurrentIdentity } from '@lib/e2ee/current-identity';
+import { newCallId, type EphemeralKeyPair } from '@lib/e2ee/call-crypto';
 import { sealGroupHello } from '@lib/e2ee/group-call-crypto';
-import { generateIdentity } from '@lib/e2ee/identity';
-import { buildSigningProof } from '@lib/e2ee/signing';
 import { FakePeer } from '../../../test/fake-peer-session';
+import { makeParty, type TestParty } from '../../../test/test-party';
 import { FALLBACK_STUN } from '../lib/call-controller';
 import type { ControlMessage, IceRefresh } from '../lib/peer-session';
 import { DirectLink, type DirectLinkOptions } from './direct-link';
@@ -27,11 +25,6 @@ vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => {
 
 type Name = 'alice' | 'bob';
 
-interface Party {
-  identity: CurrentIdentity;
-  pinned: PinnedPeer;
-}
-
 interface Side {
   link: DirectLink | null;
   started: boolean;
@@ -46,18 +39,9 @@ interface Side {
 const ICE: IceRefresh = { iceServers: [{ urls: 'turn:t.example:3478', username: 'u', credential: 'c' }] };
 const OFFER = { type: 'offer', sdp: 'v=0' };
 
-let parties: Record<Name | 'carol', Party>;
+let parties: Record<Name | 'carol', TestParty>;
 let callId: string;
 let sides: Record<Name, Side>;
-
-async function makeParty(userId: string): Promise<Party> {
-  const keys = await generateIdentity();
-  const proof = await buildSigningProof(userId, keys.publicKey, keys.privateKey);
-  return {
-    identity: { userId, publicKey: keys.publicKey, privateKey: keys.privateKey },
-    pinned: { publicKey: keys.publicKey, signingPublicKey: proof.signingPublicKey },
-  };
-}
 
 function emptySide(): Side {
   return { link: null, started: false, peers: [], statuses: [], controls: [], inbox: [], streams: [], screens: [] };
@@ -161,7 +145,7 @@ describe('direct link pairing', () => {
     await exchange('alice');
     await exchange('bob');
 
-    expect(peerOf('bob').received).toEqual([{ type: 'offer', payload: expect.objectContaining({ description: OFFER }) }]);
+    expect(peerOf('bob').received.map(({ type, payload }) => ({ type, description: payload.description }))).toEqual([{ type: 'offer', description: OFFER }]);
     expect(peerOf('alice').received).toHaveLength(1);
   });
 

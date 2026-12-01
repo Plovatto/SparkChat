@@ -13,7 +13,6 @@ import {
   HEARTBEAT_INTERVAL_MS,
   sanitizeEndReason,
   type CallControllerDeps,
-  type CallSocket,
   HANGUP_RETRY_MS,
   OTHER_DEVICE_RECHECK_MS,
   type ResolvedPeer,

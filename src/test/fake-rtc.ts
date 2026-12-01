@@ -44,7 +44,7 @@ export class FakeSender {
 
 export class FakeTransceiver {
   readonly sender: FakeSender;
-  readonly receiver: { track: { kind: string }; jitterBufferTarget?: number | null };
+  readonly receiver: { track: { kind: string }; jitterBufferTarget?: number | null; transform?: unknown };
   direction: string;
   readonly sendEncodings: Array<Record<string, unknown>>;
   mid: string | null = null;
@@ -168,8 +168,8 @@ export class FakeConnection {
     return Promise.resolve();
   }
 
-  setRemoteDescription(description: { type: string; sdp: string }): Promise<void> {
-    this.remoteDescription = description;
+  setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    this.remoteDescription = { type: description.type, sdp: description.sdp ?? '' };
     this.signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
     return Promise.resolve();
   }
@@ -269,10 +269,9 @@ export class FakeSfuConnection extends FakeConnection {
       return this.rollback();
     }
     this.operations.push('setRemoteDescription');
-    const sdp = description.sdp ?? '';
-    const applied = super.setRemoteDescription({ type: description.type, sdp });
+    const applied = super.setRemoteDescription(description);
     if (description.type === 'offer') {
-      this.receiveSections(sdp);
+      this.receiveSections(description.sdp ?? '');
     }
     return applied;
   }

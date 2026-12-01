@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SignalChannel, deriveSessionKeys, generateEphemeralKeyPair, newCallId, type PinnedPeer } from './call-crypto';
-import type { CurrentIdentity } from './current-identity';
+import { makeParty as party, type TestParty as Party } from '../../test/test-party';
+import { SignalChannel, deriveSessionKeys, generateEphemeralKeyPair, newCallId } from './call-crypto';
 import {
   FRAME_KEY_BYTES,
   MAX_GROUP_KEY_ENVELOPE_LENGTH,
@@ -12,22 +12,6 @@ import {
   sealGroupHello,
   sealGroupKey,
 } from './group-call-crypto';
-import { generateIdentity } from './identity';
-import { buildSigningProof } from './signing';
-
-interface Party {
-  identity: CurrentIdentity;
-  pinned: PinnedPeer;
-}
-
-async function party(userId: string): Promise<Party> {
-  const keys = await generateIdentity();
-  const proof = await buildSigningProof(userId, keys.publicKey, keys.privateKey);
-  return {
-    identity: { userId, publicKey: keys.publicKey, privateKey: keys.privateKey },
-    pinned: { publicKey: keys.publicKey, signingPublicKey: proof.signingPublicKey },
-  };
-}
 
 let alice: Party;
 let bob: Party;

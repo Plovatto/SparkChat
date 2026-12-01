@@ -25,7 +25,7 @@ function state(overrides: Partial<GroupCallServerState> = {}): GroupCallServerSt
     callId: CALL_ID,
     origin: 'room',
     roomId: 'room',
-    kind: 'audio',
+    kind: 'voice',
     topology: 'sfu',
     epoch: 1,
     createdAt: '2026-12-01T00:00:00.000Z',

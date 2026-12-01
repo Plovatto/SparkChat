@@ -1817,10 +1817,10 @@ describe('local description munging', () => {
   it('sets the offer with share audio stereo enabled and sends the same description', async () => {
     const h = build('caller');
     const offer = 'v=0\r\na=fingerprint:sha-256 AA:AA:AA\r\nm=audio 9 X 111\r\na=rtpmap:111 opus/48000/2\r\nm=audio 9 X 111\r\na=rtpmap:111 opus/48000/2\r\n';
-    const applied: Array<{ type: string; sdp: string } | undefined> = [];
+    const applied: Array<{ type: RTCSdpType; sdp: string } | undefined> = [];
     const connection = h.connection as unknown as Record<string, unknown>;
     connection.createOffer = () => Promise.resolve({ type: 'offer', sdp: offer });
-    connection.setLocalDescription = (description?: { type: string; sdp: string }) => {
+    connection.setLocalDescription = (description?: { type: RTCSdpType; sdp: string }) => {
       applied.push(description);
       h.connection.localDescription = description ?? null;
       h.connection.signalingState = 'have-local-offer';
@@ -1841,7 +1841,7 @@ describe('local description munging', () => {
     const applied: string[] = [];
     const connection = h.connection as unknown as Record<string, unknown>;
     connection.createOffer = () => Promise.resolve({ type: 'offer', sdp: offer });
-    connection.setLocalDescription = (description: { type: string; sdp: string }) => {
+    connection.setLocalDescription = (description: { type: RTCSdpType; sdp: string }) => {
       applied.push(description.sdp);
       if (description.sdp !== offer) {
         return Promise.reject(new Error('rejected'));
