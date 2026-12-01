@@ -57,6 +57,8 @@ async function unseal(ring: Ring, senderId: string, kind: FrameMediaKind, frame:
   return key ? decryptFrame(frame.data, clearBytes(kind, frame.type === 'key'), key) : null;
 }
 
+const dropFrame = (): null => null;
+
 export function createFrameTransformer(
   ring: Ring,
   options: FrameTransformOptions,
@@ -66,10 +68,10 @@ export function createFrameTransformer(
 
   const convert = async (frame: EncodedFrameLike): Promise<ArrayBuffer | null> => {
     if (options.mode === 'encrypt') {
-      return seal(ring, options.kind, frame);
+      return seal(ring, options.kind, frame).catch(dropFrame);
     }
     const { senderId, kind } = options;
-    const data = await unseal(ring, senderId, kind, frame);
+    const data = await unseal(ring, senderId, kind, frame).catch(dropFrame);
     if (!data) {
       countFailure(ring, senderId, report);
     } else if (!decrypted) {

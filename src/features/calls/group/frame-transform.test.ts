@@ -96,6 +96,24 @@ describe('frame transformer', () => {
     expect(report.mock.calls[1]).toEqual([{ type: 'decrypt-failed', senderId: 'bob', count: 4 }]);
   });
 
+  it('drops a frame that fails to encrypt and keeps the stream alive', async () => {
+    const ring = newRing();
+    const transform = createFrameTransformer(ring, encryptVideo, noop);
+    await handleWorkerMessage(ring, sendKey(300, K, 0));
+
+    expect(await pipe(transform, [videoFrame(), videoFrame()])).toEqual([]);
+  });
+
+  it('drops and reports a frame whose decryption throws and keeps the stream alive', async () => {
+    const ring = newRing();
+    const report = vi.fn<(event: FrameCryptoEvent) => void>();
+    const unusable = await crypto.subtle.importKey('raw', K.slice(), { name: 'AES-GCM' }, false, ['encrypt']);
+    ring.addReceive('carol', 3, unusable);
+
+    expect(await pipe(createFrameTransformer(ring, decrypt('carol'), report), [sealed, sealed])).toEqual([]);
+    expect(report.mock.calls).toEqual([[{ type: 'decrypt-failed', senderId: 'carol', count: 1 }]]);
+  });
+
   it('drops frames sealed with another key and frames too short to carry one', async () => {
     const ring = newRing();
     await handleWorkerMessage(ring, receiveKey('alice', 3, new Uint8Array(32).fill(4)));
