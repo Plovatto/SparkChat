@@ -158,14 +158,18 @@ export class GroupKeyManager {
   }
 
   private async distribute(call: CallKeys, recipients: string[], isStale: IsStale): Promise<void> {
-    const sealed = await Promise.all(
+    const outcomes = await Promise.allSettled(
       recipients.map(async (to) => ({ to, envelope: await this.deps.seal(to, call.epoch, call.index, call.key) })),
     );
     if (isStale()) {
       return;
     }
     const envelopes: { to: string; envelope: string }[] = [];
-    for (const { to, envelope } of sealed) {
+    for (const outcome of outcomes) {
+      if (outcome.status === 'rejected') {
+        continue;
+      }
+      const { to, envelope } = outcome.value;
       if (envelope === null) {
         this.deps.onUntrusted(to);
       } else {
@@ -175,7 +179,7 @@ export class GroupKeyManager {
     if (envelopes.length > 0) {
       this.deps.send({ callId: call.callId, epoch: call.epoch, envelopes });
     }
-    call.distributed = true;
+    call.distributed ||= outcomes.every(({ status }) => status === 'fulfilled');
   }
 
   private async drain(isStale: IsStale): Promise<void> {

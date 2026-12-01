@@ -265,6 +265,24 @@ describe('group key manager', () => {
     expect(sent).toEqual([{ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1)] }]);
   });
 
+  it('skips a recipient whose seal rejects, still sends the others and retries on the next state', async () => {
+    let failing = true;
+    keys = build({
+      seal: (to, epoch) =>
+        failing && to === 'carol' ? Promise.reject(new Error('lookup failed')) : Promise.resolve(`sealed:${to}:${epoch}`),
+    });
+
+    await keys.applyState(state());
+
+    expect(untrusted).toEqual([]);
+    expect(sent).toEqual([{ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1)] }]);
+
+    failing = false;
+    await keys.applyState(state());
+
+    expect(sent[1]).toEqual({ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1), envelope('carol', 1)] });
+  });
+
   it('sends nothing when there is nobody to seal for', async () => {
     unsealable.add('bob');
 
