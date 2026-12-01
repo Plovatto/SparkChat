@@ -149,18 +149,17 @@ const defaultDeps: VoiceLevelerDeps = {
   prepareDenoiser: (context) => prepareDenoiser(context),
 };
 
-export function setBrowserNoiseSuppression(track: MediaStreamTrack, on: boolean): void {
+export async function setBrowserNoiseSuppression(track: MediaStreamTrack, on: boolean): Promise<boolean> {
   try {
-    void track
-      .applyConstraints({ ...track.getConstraints(), noiseSuppression: on })
-      .catch(() => undefined);
+    await track.applyConstraints({ ...track.getConstraints(), noiseSuppression: on });
+    return track.getSettings?.().noiseSuppression === on;
   } catch {
-    return;
+    return false;
   }
 }
 
 export function enableBrowserNoiseSuppression(track: MediaStreamTrack): void {
-  setBrowserNoiseSuppression(track, true);
+  void setBrowserNoiseSuppression(track, true);
 }
 
 function setParam(param: ParamLike, value: number): void {
@@ -247,6 +246,8 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
     let loading = false;
     let closed = false;
     let light = false;
+    let handedOff = false;
+    let handoff = 0;
     let browserSuppressing = false;
     let routed: unknown = null;
     const route = () => {
@@ -271,7 +272,7 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
     };
     const attachDenoiser = (factory: DenoiseFactory | null) => {
       loading = false;
-      if (closed || !resolved.denoise() || denoiser || light) {
+      if (closed || !resolved.denoise() || denoiser || handedOff) {
         return;
       }
       let node: DenoiseNodeLike;
@@ -286,6 +287,10 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
         return;
       }
       denoiser = node;
+      if (browserSuppressing && !light) {
+        void setBrowserNoiseSuppression(current, false);
+        browserSuppressing = false;
+      }
       node.port.onmessage = (event) => {
         if (event.data.type === 'failed' && denoiser === node) {
           dropDenoiser();
@@ -296,7 +301,7 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
       route();
     };
     const syncDenoise = () => {
-      if (!resolved.denoise() || light) {
+      if (!resolved.denoise() || handedOff) {
         dropDenoiser();
       } else if (!denoiser && !loading) {
         loading = true;
@@ -305,6 +310,35 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
       route();
     };
     syncDenoise();
+    const handOffToBrowser = () => {
+      const track = current;
+      const attempt = ++handoff;
+      browserSuppressing = true;
+      void setBrowserNoiseSuppression(track, true).then((confirmed) => {
+        if (closed || attempt !== handoff) {
+          return;
+        }
+        console.info('[calls] light voice mode', { browserNoiseSuppression: confirmed, denoiser: confirmed ? 'dropped' : 'kept' });
+        if (confirmed) {
+          handedOff = true;
+          syncDenoise();
+          return;
+        }
+        browserSuppressing = false;
+        if (denoiser) {
+          void setBrowserNoiseSuppression(track, false);
+        }
+      });
+    };
+    const takeBack = () => {
+      handoff += 1;
+      handedOff = false;
+      if (browserSuppressing && (denoiser || !resolved.denoise())) {
+        void setBrowserNoiseSuppression(current, false);
+        browserSuppressing = false;
+      }
+      syncDenoise();
+    };
     const onState = () => {
       if (!closed && (context.state === 'suspended' || context.state === 'interrupted')) {
         void context.resume?.().catch(() => undefined);
@@ -323,10 +357,12 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
         current = track;
         source = context.createMediaStreamSource(resolved.createStream([track]));
         routed = null;
+        handoff += 1;
+        handedOff = false;
+        browserSuppressing = false;
         syncDenoise();
         if (light && resolved.denoise()) {
-          setBrowserNoiseSuppression(track, true);
-          browserSuppressing = true;
+          handOffToBrowser();
         }
         return output;
       },
@@ -349,13 +385,10 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
           return;
         }
         light = next;
-        syncDenoise();
-        if (light && resolved.denoise()) {
-          setBrowserNoiseSuppression(current, true);
-          browserSuppressing = true;
-        } else if (!light && browserSuppressing) {
-          setBrowserNoiseSuppression(current, false);
-          browserSuppressing = false;
+        if (!light) {
+          takeBack();
+        } else if (resolved.denoise()) {
+          handOffToBrowser();
         }
       },
       close: () => {

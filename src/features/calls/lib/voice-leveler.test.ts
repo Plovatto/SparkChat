@@ -306,15 +306,23 @@ describe('ML noise suppression in the leveler', () => {
     return created;
   }
 
-  function micTrack(id: string) {
+  function micTrack(id: string, browser: 'honors' | 'ignores' | 'rejects' = 'honors') {
     const applied: MediaTrackConstraints[] = [];
+    let suppressing = false;
     const track = {
       kind: 'audio',
       id,
       applied,
       getConstraints: () => ({ echoCancellation: true, noiseSuppression: false }),
+      getSettings: () => ({ noiseSuppression: suppressing }),
       applyConstraints: (constraints: MediaTrackConstraints) => {
         applied.push(constraints);
+        if (browser === 'rejects') {
+          return Promise.reject(new Error('OverconstrainedError'));
+        }
+        if (browser === 'honors') {
+          suppressing = constraints.noiseSuppression === true;
+        }
         return Promise.resolve();
       },
     };
@@ -391,6 +399,9 @@ describe('ML noise suppression in the leveler', () => {
     expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
 
     leveler.setLight(true);
+    expect(first.posted).toEqual([]);
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
+    await flush();
     expect(first.posted).toEqual([{ type: 'stop' }]);
     expect(fake.find('source0').targets.at(-1)?.name).toBe('highpass');
     expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: true });
@@ -401,6 +412,50 @@ describe('ML noise suppression in the leveler', () => {
     leveler.setLight(false);
     await flush();
     expect(second.targets).toEqual(['highpass']);
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
+  });
+
+  it.each(['ignores', 'rejects'] as const)('keeps the model filtering the voice while light when the browser %s its own suppression', async (browser) => {
+    const fake = fakeContext();
+    const node = denoiseNode();
+    const raw = micTrack('raw', browser);
+    const leveler = createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => Promise.resolve(() => node as never) });
+    await flush();
+
+    leveler.setLight(true);
+    await flush();
+
+    expect(node.posted).toEqual([]);
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
+    expect(raw.applied[0]).toEqual({ echoCancellation: true, noiseSuppression: true });
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
+  });
+
+  it('leaves the pending browser suppression alone when the model finishes loading during strain', async () => {
+    const fake = fakeContext();
+    const node = denoiseNode();
+    const raw = micTrack('raw');
+    const leveler = createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => Promise.resolve(() => node as never) });
+    leveler.setLight(true);
+    await flush();
+
+    expect(raw.applied).toEqual([{ echoCancellation: true, noiseSuppression: true }]);
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('highpass');
+  });
+
+  it('keeps the model when the strain ends before the browser confirms its suppression', async () => {
+    const fake = fakeContext();
+    const node = denoiseNode();
+    const raw = micTrack('raw');
+    const leveler = createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => Promise.resolve(() => node as never) });
+    await flush();
+
+    leveler.setLight(true);
+    leveler.setLight(false);
+    await flush();
+
+    expect(node.posted).toEqual([]);
     expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
     expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
   });
@@ -423,8 +478,13 @@ describe('ML noise suppression in the leveler', () => {
     const next = micTrack('next');
     leveler.setInput(next as unknown as MediaStreamTrack);
     await flush();
-    expect(fake.find('source1').targets.map((target) => target.name)).toEqual(['highpass']);
+    expect(fake.find('source1').targets.at(-1)?.name).toBe('highpass');
     expect(next.applied).toEqual([{ echoCancellation: true, noiseSuppression: true }]);
+
+    const ignoring = micTrack('ignoring', 'ignores');
+    leveler.setInput(ignoring as unknown as MediaStreamTrack);
+    await flush();
+    expect(fake.find('source2').targets.at(-1)?.name).toBe('denoise');
   });
 
   it('ignores the strain switch without WebAudio', () => {
