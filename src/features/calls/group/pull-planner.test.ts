@@ -117,6 +117,11 @@ describe('planPulls', () => {
     ]);
   });
 
+  it('does not add a wanted pull again while it is listed in flight for closing', () => {
+    const plan = planPulls(inputs({ inFlight: [{ userId: 'bob', kind: 'audio' }] }));
+    expect(plan).toEqual({ add: [], close: [], layers: [] });
+  });
+
   it('counts a pull that is both open and in flight only once', () => {
     const { add } = planPulls(inputs({
       participants: [me, bob(), carol()],
