@@ -231,7 +231,13 @@ export class SfuSession {
           publication.transceiver = null;
         }
       }
-      await this.republish(this.connect());
+      try {
+        await this.republish(this.connect());
+      } catch (error) {
+        this.disconnect();
+        this.report('failed');
+        throw error;
+      }
     });
   }
 

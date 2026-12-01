@@ -204,6 +204,7 @@ export class SfuRoute {
         }
       }, pullRetryDelay(this.attempt));
     }
+    this.setStatus('failed');
   }
 
   private clearRetry(): void {

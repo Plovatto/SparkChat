@@ -607,6 +607,23 @@ describe('group media engine sfu recovery', () => {
     expect(sfu().restarts).toBe(6);
   });
 
+  it('retries when a restart reconnects and then fails to republish', async () => {
+    const { sfu } = await onSfu();
+    sfu().restartResult = () => {
+      sfu().options.onStatus('connecting');
+      return Promise.reject(new Error('republish failed'));
+    };
+
+    sfu().fail();
+    await flush();
+    expect(sfu().restarts).toBe(1);
+
+    sfu().restartResult = () => Promise.resolve();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(sfu().restarts).toBe(2);
+  });
+
   it('pulls again after a successful restart and clears the failure', async () => {
     const { engine, sfu } = await onSfu();
     sfu().restartResult = () => Promise.resolve();

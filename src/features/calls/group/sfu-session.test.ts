@@ -712,6 +712,22 @@ describe('sfu session restart', () => {
     expect(publishedKinds(api)).toEqual(['audio', 'camera']);
   });
 
+  it('closes the half-built connection and reports failed when republishing fails after the server session opened', async () => {
+    const { session, api, connections, statuses } = await started();
+    await session.publish('audio', mic);
+    api.publish.mockClear();
+    api.publish.mockRejectedValueOnce(apiError('groupCall.sfuFailed'));
+
+    await expect(session.restart()).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+
+    expect(connections).toHaveLength(2);
+    expect(connections[0]?.closed).toBe(true);
+    expect(connections[1]?.closed).toBe(true);
+    expect(statuses.at(-1)).toBe('failed');
+    await session.restart();
+    expect(connections).toHaveLength(3);
+  });
+
   it('fails when the server rejects a republished track, after trying the others', async () => {
     const { session, api } = await started();
     await session.publish('audio', mic);
