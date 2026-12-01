@@ -188,11 +188,9 @@ export class SfuSession {
   closePulls(mids: string[]): Promise<void> {
     return this.withConnection(async (connection) => {
       const held = [...new Set(mids)].filter((mid) => this.pulls.has(mid));
-      if (held.length === 0) {
-        return;
+      if (held.length > 0) {
+        await this.closeHeldPulls(connection, held);
       }
-      const transceivers = connection.getTransceivers().filter((transceiver) => transceiver.mid !== null && held.includes(transceiver.mid));
-      await this.closeTracks(connection, held, transceivers, () => this.dropPulls(held));
     });
   }
 
@@ -463,6 +461,24 @@ export class SfuSession {
       onClosed?.();
       await this.settle(connection, response);
     });
+  }
+
+  private async closeHeldPulls(connection: RTCPeerConnection, mids: string[]): Promise<void> {
+    const transceivers = connection.getTransceivers().filter((transceiver) => transceiver.mid !== null && mids.includes(transceiver.mid));
+    try {
+      await this.closeTracks(connection, mids, transceivers, () => this.dropPulls(mids));
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'groupCall.notFound') {
+        throw error;
+      }
+      if (mids.length === 1) {
+        this.dropPulls(mids);
+        return;
+      }
+      for (const mid of mids) {
+        await this.closeHeldPulls(connection, [mid]);
+      }
+    }
   }
 
   private dropPulls(mids: string[]): void {

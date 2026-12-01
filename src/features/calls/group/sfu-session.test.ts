@@ -507,6 +507,35 @@ describe('sfu session close of tracks', () => {
     expect(session.openPulls().map((pull) => pull.mid)).toEqual(['3']);
   });
 
+  it('closes one by one after a 404 and drops the pulls the server already closed', async () => {
+    const { session, api, closedMids, pc } = await started();
+    api.pull.mockResolvedValueOnce(pulled([{ userId: 'bob', kind: 'audio', mid: '3' }, { userId: 'carol', kind: 'camera', mid: '4' }]));
+    await session.pull([bobAudio, carolCamera]);
+    api.close
+      .mockRejectedValueOnce(apiError('groupCall.notFound'))
+      .mockResolvedValueOnce({ sessionDescription: ANSWER, requiresImmediateRenegotiation: false })
+      .mockRejectedValueOnce(apiError('groupCall.notFound'));
+
+    await session.closePulls(['3', '4']);
+
+    expect(api.close.mock.calls.map(([input]) => input.mids)).toEqual([['3', '4'], ['3'], ['4']]);
+    expect(closedMids).toEqual(['3', '4']);
+    expect(session.openPulls()).toEqual([]);
+    expect(pc().signalingState).toBe('stable');
+  });
+
+  it('keeps the pulls when one by one closing fails for another reason', async () => {
+    const { session, api, closedMids } = await started();
+    api.pull.mockResolvedValueOnce(pulled([{ userId: 'bob', kind: 'audio', mid: '3' }, { userId: 'carol', kind: 'camera', mid: '4' }]));
+    await session.pull([bobAudio, carolCamera]);
+    api.close.mockRejectedValueOnce(apiError('groupCall.notFound')).mockRejectedValueOnce(apiError('groupCall.sfuFailed'));
+
+    await expect(session.closePulls(['3', '4'])).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+
+    expect(closedMids).toEqual([]);
+    expect(session.openPulls().map((pull) => pull.mid)).toEqual(['3', '4']);
+  });
+
   it('receives again on a reused mid', async () => {
     const { session, api, receivers, transceiver } = await started();
     await session.pull([bobAudio]);
