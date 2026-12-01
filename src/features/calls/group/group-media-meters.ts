@@ -5,6 +5,7 @@ import {
   readQuality,
   RELAY_UNKNOWN,
   selectedPairRelayed,
+  settledRelay,
   STABLE,
   type InstabilityState,
   type QualityBars,
@@ -148,7 +149,7 @@ export class LinkMeter {
   }
 
   get relayed(): boolean | null {
-    return this.relay.relayed;
+    return settledRelay(this.relay);
   }
 
   read(report: RTCStatsReport, hidden: boolean, now: number): LinkReading {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GroupCallCryptoModule from '@lib/e2ee/group-call-crypto';
 import type { GroupCallKeyPayload } from '@lib/socket/socket-events';
 import { toApiError } from '@lib/api/api-error';
+import { FakeMediaStream, fakeStream as stream, fakeTrack } from '../../../test/fake-media';
 import { FakePeer } from '../../../test/fake-peer-session';
 import type { SfuApi, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
 import type { HandedOverCall, PeerSessionFactoryOptions } from '../lib/call-controller';
@@ -31,68 +32,6 @@ vi.mock('@lib/e2ee/group-call-crypto', async (importOriginal) => {
 const CALL_ID = 'call-1';
 const SELF = 'alice';
 const USERS = ['alice', 'bob', 'carol', 'dave', 'erin', 'frank'];
-
-let ids = 0;
-
-class FakeMediaStream {
-  readonly id = `stream-${++ids}`;
-  private readonly tracks: MediaStreamTrack[];
-
-  constructor(tracks: MediaStreamTrack[] = []) {
-    this.tracks = [...tracks];
-  }
-
-  getTracks(): MediaStreamTrack[] {
-    return [...this.tracks];
-  }
-
-  getAudioTracks(): MediaStreamTrack[] {
-    return this.tracks.filter((track) => track.kind === 'audio');
-  }
-
-  getVideoTracks(): MediaStreamTrack[] {
-    return this.tracks.filter((track) => track.kind === 'video');
-  }
-
-  addTrack(track: MediaStreamTrack): void {
-    if (!this.tracks.includes(track)) {
-      this.tracks.push(track);
-    }
-  }
-
-  removeTrack(track: MediaStreamTrack): void {
-    const index = this.tracks.indexOf(track);
-    if (index >= 0) {
-      this.tracks.splice(index, 1);
-    }
-  }
-}
-
-type FakeTrack = MediaStreamTrack & { end: () => void };
-
-function fakeTrack(kind: 'audio' | 'video'): FakeTrack {
-  const listeners = new Set<() => void>();
-  const track = {
-    kind,
-    id: `track-${++ids}`,
-    enabled: true,
-    readyState: 'live',
-    stop: vi.fn(() => {
-      track.readyState = 'ended';
-    }),
-    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
-    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
-    end: () => {
-      track.readyState = 'ended';
-      listeners.forEach((listener) => listener());
-    },
-  };
-  return track as unknown as FakeTrack;
-}
-
-function stream(...tracks: MediaStreamTrack[]): MediaStream {
-  return new FakeMediaStream(tracks) as unknown as MediaStream;
-}
 
 function peerOptions(): PeerSessionFactoryOptions {
   return {
@@ -843,7 +782,91 @@ describe('group media engine stats', () => {
   });
 });
 
+describe('group media engine direct relay', () => {
+  const ICE = {
+    callId: CALL_ID,
+    iceServers: [{ urls: 'turn:t.example:3478', username: 'u', credential: 'c' }],
+    expiresAt: '2999-01-01T00:00:00.000Z',
+    degrade: 'none' as const,
+  };
+
+  function relayReport(local: 'host' | 'relay'): Map<string, Record<string, unknown>> {
+    return new Map<string, Record<string, unknown>>([
+      ['t', { type: 'transport', selectedCandidatePairId: 'pair' }],
+      ['pair', { id: 'pair', type: 'candidate-pair', localCandidateId: 'local', remoteCandidateId: 'remote' }],
+      ['local', { candidateType: local }],
+      ['remote', { candidateType: 'host' }],
+    ]);
+  }
+
+  it('asks the server again on every ice refresh so revoked credentials are never reused', async () => {
+    const requestIceServers = vi.fn(() => Promise.resolve(ICE));
+    const { engine, direct } = await begin({ io: { emit: () => undefined, requestIceServers } });
+    engine.applyState(direct2);
+    await flush();
+
+    const first = await direct().options.requestIceServers();
+    await direct().options.requestIceServers();
+
+    expect(requestIceServers).toHaveBeenCalledTimes(2);
+    expect(first).toEqual({ iceServers: [{ urls: ['turn:t.example:3478'], username: 'u', credential: 'c' }], degrade: null });
+  });
+
+  it('reports no route while the direct link is unhealthy or a route change is unconfirmed', async () => {
+    const { engine, direct } = await onDirect();
+    direct().peer.statsReport = relayReport('host');
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL_MS);
+    expect(engine.relayed()).toBe(false);
+
+    direct().peer.iceHealthy = false;
+    expect(engine.relayed()).toBeNull();
+
+    direct().peer.iceHealthy = true;
+    direct().peer.statsReport = relayReport('relay');
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL_MS);
+    expect(engine.relayed()).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL_MS);
+    expect(engine.relayed()).toBe(true);
+  });
+
+  it('tells the direct link when its relay credentials were given up', async () => {
+    const { engine, direct } = await onDirect();
+
+    engine.dropRelayCredentials();
+
+    expect(direct().peer.dropped).toBe(1);
+  });
+});
+
 describe('group media engine stop', () => {
+  function handoverWith(release: () => void): HandedOverCall {
+    return { callId: 'one-to-one', kind: 'voice', peerId: 'bob', media: null, screen: null, peerSession: null, remoteStream: null, release };
+  }
+
+  it('releases the hand-over when stopped before the frame crypto is ready', async () => {
+    let resolveCrypto: (crypto: FrameCrypto) => void = () => undefined;
+    const release = vi.fn();
+    const context = build({ createFrameCrypto: () => new Promise<FrameCrypto>((resolve) => (resolveCrypto = resolve)) });
+    const starting = context.engine.start({ callId: CALL_ID, selfId: SELF, kind: 'voice', handover: handoverWith(release) });
+
+    context.engine.stop();
+    resolveCrypto(context.crypto);
+    await starting;
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(context.crypto.disposed).toBe(true);
+  });
+
+  it('releases the hand-over when the frame crypto cannot be created', async () => {
+    const release = vi.fn();
+    const context = build({ createFrameCrypto: () => Promise.reject(new Error('worker blocked')) });
+
+    await expect(context.engine.start({ callId: CALL_ID, selfId: SELF, kind: 'voice', handover: handoverWith(release) })).rejects.toThrow('worker blocked');
+
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('closes links, disposes crypto, stops its media and resets the snapshot', async () => {
     const { engine, sfu, crypto, deps } = await onSfu();
     const local = engine.getSnapshot().localStream;
@@ -861,17 +884,7 @@ describe('group media engine stop', () => {
 
   it('releases the hand-over on stop', async () => {
     const release = vi.fn();
-    const handover: HandedOverCall = {
-      callId: 'one-to-one',
-      kind: 'voice',
-      peerId: 'bob',
-      media: null,
-      screen: null,
-      peerSession: null,
-      remoteStream: null,
-      release,
-    };
-    const { engine } = await begin({}, handover);
+    const { engine } = await begin({}, handoverWith(release));
     engine.stop();
     expect(release).toHaveBeenCalledTimes(1);
   });

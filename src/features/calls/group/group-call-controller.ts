@@ -474,10 +474,14 @@ export class GroupCallController {
       this.finish(session, { endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
       return;
     }
+    const first = !session.confirmed;
     session.confirmed = true;
     const { origin, roomId, kind, topology, degrade, participants } = state;
     this.update({ phase: 'active', origin, roomId, kind, topology, degrade, participants });
     session.engine.applyState(state);
+    if (first) {
+      this.sendHeartbeat(session);
+    }
   }
 
   private onKeys(payload: unknown): void {
@@ -490,7 +494,6 @@ export class GroupCallController {
   private onIceResult(result: GroupCallIceServersResult): void {
     const session = this.sessionFor(result.callId);
     if (session) {
-      session.engine.receiveIceServers(result);
       this.settleIce(session, result);
     }
   }
@@ -646,6 +649,9 @@ export class GroupCallController {
       media: session.engine.mediaState(),
       ...(relayed === null ? {} : { relayed }),
     });
+    if (relayed === false) {
+      session.engine.dropRelayCredentials();
+    }
   }
 
   private onDisconnect(): void {

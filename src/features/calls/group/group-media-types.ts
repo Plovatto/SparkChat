@@ -59,7 +59,6 @@ export interface GroupMediaEngine {
   applyState(state: GroupCallServerState): void;
   receiveKeys(payload: GroupCallKeyPayload): void;
   receiveSignal(from: string, envelope: string): void;
-  receiveIceServers(result: GroupCallIceServersResult): void;
   resendKeys(): void;
   setMuted(muted: boolean): void;
   setCamera(on: boolean): Promise<boolean>;
@@ -69,6 +68,7 @@ export interface GroupMediaEngine {
   resume(reason: 'online' | 'resync'): void;
   mediaState(): GroupMediaState;
   relayed(): boolean | null;
+  dropRelayCredentials(): void;
   getSnapshot(): GroupMediaSnapshot;
   subscribe(listener: () => void): () => void;
   onUntrusted(listener: (userId: string) => void): () => void;

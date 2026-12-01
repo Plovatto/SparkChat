@@ -1,4 +1,4 @@
-import type { GroupCallIceServersResult, GroupCallKeyPayload, GroupDegradeWire } from '@lib/socket/socket-events';
+import type { GroupCallKeyPayload, GroupDegradeWire } from '@lib/socket/socket-events';
 import type { SimulcastLayer } from '../api/sfu-api';
 import { toIceServers, type HandedOverCall, type PeerSessionLike } from '../lib/call-controller';
 import { STATS_INTERVAL_MS, type QualityBars } from '../lib/call-stats';
@@ -61,7 +61,6 @@ interface ActiveCall {
   cutover: ReturnType<typeof setTimeout> | null;
   cutoverExpired: boolean;
   early: Map<string, string[]>;
-  ice: GroupCallIceServersResult | null;
   untrusted: Set<string>;
 }
 
@@ -112,10 +111,12 @@ class GroupMediaRunner implements GroupMediaEngine {
       if (generation === this.generation) {
         this.deferred = null;
       }
+      input.handover?.release();
       throw error;
     }
     if (generation !== this.generation) {
       crypto.dispose();
+      input.handover?.release();
       return;
     }
     const taken = await this.media.take(input.kind, input.handover);
@@ -184,15 +185,6 @@ class GroupMediaRunner implements GroupMediaEngine {
     const known = call.state ? otherParticipants(call.state, call.selfId).some(({ userId }) => userId === from) : call.early.size < MAX_DEFERRED;
     if (known) {
       call.early.set(from, [...(call.early.get(from) ?? []), envelope].slice(-MAX_EARLY_SIGNALS));
-    }
-  }
-
-  receiveIceServers(result: GroupCallIceServersResult): void {
-    if (this.defer(() => this.receiveIceServers(result))) {
-      return;
-    }
-    if (this.call && result.callId === this.call.callId) {
-      this.call.ice = result;
     }
   }
 
@@ -298,7 +290,12 @@ class GroupMediaRunner implements GroupMediaEngine {
   }
 
   relayed(): boolean | null {
-    return this.call?.route === 'direct' ? this.meter.relayed : null;
+    const session = this.call?.route === 'direct' ? this.call.direct?.session() : null;
+    return session?.isIceHealthy() ? this.meter.relayed : null;
+  }
+
+  dropRelayCredentials(): void {
+    this.call?.direct?.session()?.dropRelayCredentials();
   }
 
   getSnapshot(): GroupMediaSnapshot {
@@ -380,7 +377,6 @@ class GroupMediaRunner implements GroupMediaEngine {
       cutover: null,
       cutoverExpired: false,
       early: new Map(),
-      ice: null,
       untrusted: new Set(),
     };
     call.detachCrypto = crypto.onEvent((event) => this.onFrameEvent(call, event));
@@ -678,12 +674,10 @@ class GroupMediaRunner implements GroupMediaEngine {
   }
 
   private async requestIce(call: ActiveCall): Promise<IceRefresh | null> {
-    const cached = call.ice;
-    const result = cached && Date.parse(cached.expiresAt) > this.deps.now() ? cached : await this.deps.io.requestIceServers().catch(() => null);
+    const result = await this.deps.io.requestIceServers().catch(() => null);
     if (!result || this.call !== call || result.callId !== call.callId) {
       return null;
     }
-    call.ice = result;
     return { iceServers: toIceServers(result), degrade: directDegrade(result.degrade) };
   }
 

@@ -192,6 +192,10 @@ export interface RelayState {
 
 export const RELAY_UNKNOWN: RelayState = { relayed: null, pending: null };
 
+export function settledRelay({ relayed, pending }: RelayState): boolean | null {
+  return pending === null ? relayed : null;
+}
+
 export function nextRelay(state: RelayState, reading: boolean | null): RelayState {
   if (reading === null) {
     return state;

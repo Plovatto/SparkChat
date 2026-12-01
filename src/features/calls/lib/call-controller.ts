@@ -33,7 +33,7 @@ import {
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
-import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
+import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
 import type { LocalMedia } from './media-devices';
 import { readMediaState, type CallMediaState } from './media-state';
 import { onPageResume } from './page-resume';
@@ -2361,7 +2361,7 @@ export class CallController {
     if (!session || !peer || session.callId !== callId || this.machine.getState().phase !== 'active' || !peer.isIceHealthy()) {
       return null;
     }
-    return session.relay.pending === null ? session.relay.relayed : null;
+    return settledRelay(session.relay);
   }
 
   private onNetworkChange(): void {
