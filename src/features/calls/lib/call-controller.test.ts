@@ -23,6 +23,7 @@ import {
 import { onPageResume, type ResumeSource } from './page-resume';
 import { createTabOwnership } from './tab-ownership';
 import type { VoiceLeveler } from './voice-leveler';
+import { FakeSocket } from '../../../test/fake-call-socket';
 
 const derivedKeys = vi.hoisted(() => [] as Array<{ send: Uint8Array; receive: Uint8Array }>);
 
@@ -37,50 +38,6 @@ vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => {
     },
   };
 });
-
-type Handler = (...args: unknown[]) => void;
-
-class FakeSocket implements CallSocket {
-  connected = false;
-  connects = 0;
-  readonly handlers = new Map<string, Set<Handler>>();
-  readonly emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
-  onEmit: ((event: string, payload: Record<string, unknown>) => void) | null = null;
-
-  on(event: string, handler: (...args: never[]) => void): this {
-    const set = this.handlers.get(event) ?? new Set<Handler>();
-    set.add(handler as Handler);
-    this.handlers.set(event, set);
-    return this;
-  }
-
-  off(event: string, handler: (...args: never[]) => void): this {
-    this.handlers.get(event)?.delete(handler as Handler);
-    return this;
-  }
-
-  connect(): this {
-    this.connects += 1;
-    return this;
-  }
-
-  emit(event: string, ...args: unknown[]): this {
-    const payload = (args[0] ?? {}) as Record<string, unknown>;
-    this.emitted.push({ event, payload });
-    this.onEmit?.(event, payload);
-    return this;
-  }
-
-  receive(event: string, payload: unknown): void {
-    for (const handler of Array.from(this.handlers.get(event) ?? [])) {
-      handler(payload);
-    }
-  }
-
-  sent(event: string): Array<Record<string, unknown>> {
-    return this.emitted.filter((entry) => entry.event === event).map((entry) => entry.payload);
-  }
-}
 
 class FakePeer implements PeerSessionLike {
   started = false;
@@ -654,7 +611,7 @@ describe('incoming call gates', () => {
 
     expect(w.b.controller.getSnapshot().state.phase).toBe('idle');
     expect(w.b.rings).toEqual([]);
-    expect(w.b.socket.emitted.filter((entry) => entry.event !== 'call:sync')).toHaveLength(0);
+    expect(w.b.socket.emissions.filter((entry) => entry.event !== 'call:sync')).toHaveLength(0);
   });
 
   it('drops an invite when there is no local private room with exactly the caller and the signed room id', async () => {
@@ -2216,10 +2173,10 @@ describe('running in the background', () => {
     await vi.advanceTimersByTimeAsync(CALL_RECONNECT_TIMEOUT_MS + 1_000);
 
     w.a.controller.dispose();
-    const emitted = w.a.socket.emitted.length;
+    const emitted = w.a.socket.emissions.length;
     await vi.advanceTimersByTimeAsync(CALL_RECONNECT_MAX_MS * 2);
 
-    expect(w.a.socket.emitted.length).toBe(emitted);
+    expect(w.a.socket.emissions.length).toBe(emitted);
   });
 
   it('does nothing on resume when there is no call', async () => {
