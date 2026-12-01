@@ -318,16 +318,13 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
         if (closed || attempt !== handoff) {
           return;
         }
-        console.info('[calls] light voice mode', { browserNoiseSuppression: confirmed, denoiser: confirmed ? 'dropped' : 'kept' });
         if (confirmed) {
           handedOff = true;
           syncDenoise();
           return;
         }
         browserSuppressing = false;
-        if (denoiser) {
-          void setBrowserNoiseSuppression(track, false);
-        }
+        void setBrowserNoiseSuppression(track, false);
       });
     };
     const takeBack = () => {

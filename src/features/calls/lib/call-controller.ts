@@ -2410,11 +2410,9 @@ export class CallController {
   private adaptToLoad(session: Session, peer: PeerSessionLike, report: RTCStatsReport): void {
     const sharing = this.snapshot.remoteScreenOn && !this.snapshot.remoteScreenPaused;
     const shareTrackId = sharing ? (this.snapshot.remoteScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
-    const pressure = this.pressure?.current() ?? null;
-    const verdict = session.load.observe(report, { pressure, shareTrackId, hidden: this.pageHidden() }, this.deps.now());
+    const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, hidden: this.pageHidden() }, this.deps.now());
     void peer.setLoadLevel?.(verdict.level).catch(() => undefined);
     if (this.voice && verdict.light !== this.voiceLight) {
-      console.info('[calls] voice strain', { light: verdict.light, level: verdict.level, pressure });
       this.voiceLight = verdict.light;
       this.voice.setLight(verdict.light);
     }

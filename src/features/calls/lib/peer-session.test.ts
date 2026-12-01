@@ -2230,6 +2230,18 @@ describe('connection recovery', () => {
     expect(restarts).toEqual([]);
   });
 
+  it('keeps the first network change check when change events keep arriving', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.stats.set('pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });
+
+    h.session.recoverIfUnhealthy('online');
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS - 1_000);
+    h.session.recoverIfUnhealthy('online');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+  });
+
   it('drops the network change check when the call closes', async () => {
     const { h, restarts } = await verifiedCall();
     h.connection.stats.set('pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });

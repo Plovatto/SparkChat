@@ -444,6 +444,22 @@ describe('ML noise suppression in the leveler', () => {
     expect(fake.find('source0').targets.at(-1)?.name).toBe('highpass');
   });
 
+  it('switches the unconfirmed browser suppression back off while the model is still loading', async () => {
+    const fake = fakeContext();
+    const node = denoiseNode();
+    const raw = micTrack('raw', 'ignores');
+    let load: (factory: () => never) => void = () => undefined;
+    const leveler = createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => new Promise((resolve) => (load = resolve)) });
+
+    leveler.setLight(true);
+    await flush();
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
+
+    load(() => node as never);
+    await flush();
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('denoise');
+  });
+
   it('keeps the model when the strain ends before the browser confirms its suppression', async () => {
     const fake = fakeContext();
     const node = denoiseNode();

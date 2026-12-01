@@ -921,7 +921,9 @@ export class PeerSession {
   }
 
   private watchNetworkChange(): void {
-    this.networkChangeTimer = cancelTimeout(this.networkChangeTimer);
+    if (this.networkChangeTimer !== null) {
+      return;
+    }
     const before = this.pairReceipt();
     const timer = setTimeout(() => {
       void Promise.all([before, this.pairReceipt()]).then(([start, end]) => {
