@@ -1,4 +1,5 @@
 import type { CallKind, CallRole, SignalType } from '@lib/e2ee/call-crypto';
+import { selectedPairReceipt, type PairReceipt } from './call-stats';
 import { cameraLoadCap, shareLoadCap, type LoadLevel } from './load-adaptation';
 import type { ShareSurfaceKind } from './share-surface';
 import { cancelInterval, cancelTimeout } from './timers';
@@ -111,8 +112,10 @@ export const CONTROL_CHANNEL_LABEL = 'control';
 export const CONTROL_CHANNEL_ID = 0;
 export const DISCONNECTED_RESTART_DELAY_MS = 2_500;
 export const CONNECT_RESTART_DELAY_MS = 20_000;
+export const NETWORK_CHANGE_RECOVER_MS = 4_000;
 export const CREDENTIAL_REFRESH_MS = 40 * 60 * 1000;
 export const AUDIO_MAX_BITRATE = 32_000;
+export const AUDIO_UNSTABLE_JITTER_TARGET_MS = 120;
 export const VIDEO_MAX_BITRATE = 1_500_000;
 export const VIDEO_DEGRADED_MAX_BITRATE = 600_000;
 export const VIDEO_UNSTABLE_MAX_BITRATE = 350_000;
@@ -495,6 +498,7 @@ export class PeerSession {
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private networkChangeTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackStream: MediaStream | null = null;
   private degrade: DegradeStep | null;
   private localAttached = false;
@@ -903,11 +907,45 @@ export class PeerSession {
     if (reason === 'online') {
       this.probeFailures = 0;
     }
-    if (this.closed || this.isIceHealthy() || this.retryTimer !== null) {
+    if (this.closed || this.retryTimer !== null) {
+      return;
+    }
+    if (this.isIceHealthy()) {
+      if (reason === 'online') {
+        this.watchNetworkChange();
+      }
       return;
     }
     this.failingSince ??= this.deps.now();
     this.recover(reason);
+  }
+
+  private watchNetworkChange(): void {
+    if (this.networkChangeTimer !== null) {
+      return;
+    }
+    const before = this.pairReceipt();
+    const timer = setTimeout(() => {
+      void Promise.all([before, this.pairReceipt()]).then(([start, end]) => {
+        if (this.networkChangeTimer !== timer) {
+          return;
+        }
+        this.networkChangeTimer = null;
+        if (!this.closed && this.retryTimer === null && this.isIceHealthy() && start && end && start.pairId === end.pairId && end.bytesReceived <= start.bytesReceived) {
+          this.options.onRestart?.('online', this.relayEnabled);
+          this.restartIce();
+        }
+      });
+    }, NETWORK_CHANGE_RECOVER_MS);
+    this.networkChangeTimer = timer;
+  }
+
+  private async pairReceipt(): Promise<PairReceipt | null> {
+    try {
+      return selectedPairReceipt(await this.connection.getStats());
+    } catch {
+      return null;
+    }
   }
 
   private recover(reason: RestartReason, forceRelay = false): void {
@@ -1298,7 +1336,20 @@ export class PeerSession {
       return;
     }
     this.unstable = unstable;
+    this.bufferVoice(unstable);
     await this.applyCaps();
+  }
+
+  private bufferVoice(unstable: boolean): void {
+    const receiver = this.transceiversOf('audio')[0]?.receiver;
+    if (!receiver || !('jitterBufferTarget' in receiver)) {
+      return;
+    }
+    try {
+      receiver.jitterBufferTarget = unstable ? AUDIO_UNSTABLE_JITTER_TARGET_MS : null;
+    } catch {
+      return;
+    }
   }
 
   async setLoadLevel(level: LoadLevel): Promise<void> {
@@ -1452,7 +1503,7 @@ export class PeerSession {
       maxBitrate: this.fitToUplink(cameraCap, Boolean(screenSender?.track)),
       scaleResolutionDownBy: Math.max(lowerCamera ? (this.options.mobile ? 1.333 : 2) : 1, cameraLoad.scaleResolutionDownBy),
       ...(cameraLoad.maxFramerate !== undefined ? { maxFramerate: cameraLoad.maxFramerate } : {}),
-      degradationPreference: 'maintain-framerate',
+      degradationPreference: this.unstable ? 'balanced' : 'maintain-framerate',
     });
     const screenSettings = screenSender?.track?.getSettings?.();
     await this.setSenderCap(
@@ -1584,6 +1635,7 @@ export class PeerSession {
     this.keepaliveTimer = cancelInterval(this.keepaliveTimer);
     this.connectTimer = cancelTimeout(this.connectTimer);
     this.refreshTimer = cancelTimeout(this.refreshTimer);
+    this.networkChangeTimer = cancelTimeout(this.networkChangeTimer);
     this.dtlsTimer = cancelTimeout(this.dtlsTimer);
     this.pendingRemoteStreams.clear();
     this.remoteScreen = null;

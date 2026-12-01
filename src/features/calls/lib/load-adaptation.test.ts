@@ -49,17 +49,6 @@ describe('readLoad', () => {
     const entry = { id: 'o', type: 'outbound-rtp', kind: 'video', mid: '1', qualityLimitationReason: 'cpu' };
     expect(readLoad(report([entry]), null).cpuRatio).toBe(1);
   });
-
-  it('measures how much incoming voice had to be concealed without packet loss', () => {
-    const voice = (concealed: number, total: number, received: number, lost: number) => ({ id: 'iv', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'voice', concealedSamples: concealed, totalSamplesReceived: total, packetsReceived: received, packetsLost: lost });
-    const share = { id: 'is', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'share', concealedSamples: 9_000, totalSamplesReceived: 10_000, packetsReceived: 10, packetsLost: 0 };
-    const first = readLoad(report([voice(0, 48_000, 50, 0), share]), null, 'voice');
-    expect(first.voiceConcealRatio).toBe(0);
-    const choppy = readLoad(report([voice(4_800, 144_000, 150, 0), share]), first.sample, 'voice');
-    expect(choppy.voiceConcealRatio).toBeCloseTo(0.05);
-    const lossy = readLoad(report([voice(4_800, 144_000, 150, 10), share]), first.sample, 'voice');
-    expect(lossy.voiceConcealRatio).toBe(0);
-  });
 });
 
 describe('nextLoad', () => {
@@ -222,12 +211,6 @@ describe('nextStrain', () => {
     expect(state.light).toBe(false);
   });
 
-  it('turns on when incoming voice keeps needing concealment on a clean network', () => {
-    const choppy = { ...clean, voiceConcealRatio: 0.05 };
-    expect(nextStrain(nextStrain(STRAIN_CALM, choppy, 0), choppy, 2_000).light).toBe(true);
-    const slight = { ...clean, voiceConcealRatio: 0.01 };
-    expect(nextStrain(nextStrain(STRAIN_CALM, slight, 0), slight, 2_000).light).toBe(false);
-  });
 });
 
 describe('nextFreeze', () => {
@@ -320,6 +303,15 @@ describe('LoadAdapter', () => {
     const context = { pressure: null, shareTrackId: null };
     for (let index = 0; index < 5; index += 1) {
       expect(adapter.observe(tick(0, 10 + index * 2, 0, 0, 0.2), context, index * 2_000).light).toBe(false);
+    }
+  });
+
+  it('keeps full voice processing when jitter makes the incoming voice concealed without loss', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null };
+    for (let index = 0; index < 8; index += 1) {
+      const voice = { id: 'iv', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'voice', concealedSamples: index * 9_600, totalSamplesReceived: index * 96_000, packetsReceived: index * 100, packetsLost: 0 };
+      expect(adapter.observe(report([outbound('1', 0, 10 + index * 2), voice]), context, index * 2_000).light).toBe(false);
     }
   });
 });

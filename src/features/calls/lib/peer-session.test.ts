@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallRole, SignalType } from '@lib/e2ee/call-crypto';
 import {
   AUDIO_MAX_BITRATE,
+  AUDIO_UNSTABLE_JITTER_TARGET_MS,
+  NETWORK_CHANGE_RECOVER_MS,
   CONNECT_RESTART_DELAY_MS,
   FAILED_RELAY_AFTER_MS,
   INITIAL_RELAY_FALLBACK_MS,
@@ -83,12 +85,12 @@ class FakeSender {
 
 class FakeTransceiver {
   readonly sender: FakeSender;
-  readonly receiver: { track: { kind: string } };
+  readonly receiver: { track: { kind: string }; jitterBufferTarget?: number | null };
   direction = 'sendrecv';
   codecs: Array<{ mimeType: string; sdpFmtpLine?: string }> | null = null;
   constructor(kind: string, track: { kind: string } | null) {
     this.sender = new FakeSender(track);
-    this.receiver = { track: { kind } };
+    this.receiver = { track: { kind }, jitterBufferTarget: null };
   }
   setCodecPreferences(codecs: Array<{ mimeType: string; sdpFmtpLine?: string }>): void {
     this.codecs = codecs;
@@ -1494,6 +1496,41 @@ describe('screen share transport', () => {
     expect(h.connection.transceivers[1]!.sender.parameters.encodings[0]).toMatchObject({ maxBitrate: VIDEO_MAX_BITRATE, scaleResolutionDownBy: 1 });
   });
 
+  it('lets the camera trade frame rate for resolution while the network is unstable and keeps the frame rate afterwards', async () => {
+    const h = await verifiedCaller();
+    const camera = () => h.connection.transceivers[1]!.sender.parameters.degradationPreference;
+    expect(camera()).toBe('maintain-framerate');
+
+    await h.session.setNetworkUnstable(true);
+    expect(camera()).toBe('balanced');
+
+    await h.session.setNetworkUnstable(false);
+    expect(camera()).toBe('maintain-framerate');
+  });
+
+  it('buffers the incoming voice longer while the network is unstable and restores the browser default afterwards', async () => {
+    const h = await verifiedCaller();
+    const voice = h.connection.transceivers[0]!.receiver;
+    const screenAudio = h.connection.transceivers[3]!.receiver;
+
+    await h.session.setNetworkUnstable(true);
+    expect(voice.jitterBufferTarget).toBe(AUDIO_UNSTABLE_JITTER_TARGET_MS);
+    expect(screenAudio.jitterBufferTarget).toBeNull();
+
+    await h.session.setNetworkUnstable(false);
+    expect(voice.jitterBufferTarget).toBeNull();
+  });
+
+  it('leaves the voice receiver alone where the browser has no jitter buffer target', async () => {
+    const h = await verifiedCaller();
+    const voice = h.connection.transceivers[0]!.receiver;
+    delete voice.jitterBufferTarget;
+
+    await h.session.setNetworkUnstable(true);
+
+    expect(voice).not.toHaveProperty('jitterBufferTarget');
+  });
+
   it('routes the remote screen tracks to their own stream and holds them until verification', async () => {
     const screenStream = recordingStream();
     const cameraStream = recordingStream();
@@ -2152,6 +2189,68 @@ describe('connection recovery', () => {
     const afterDirect = restarts.length;
     await vi.advanceTimersByTimeAsync(RELAY_PROBE_INTERVAL_MS * 2);
     expect(restarts).toHaveLength(afterDirect);
+  });
+
+  it('restarts ICE shortly after a network change when the route stops receiving without ICE noticing', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.stats.set('pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });
+
+    h.session.recoverIfUnhealthy('online');
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS - 1);
+    expect(restarts).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+    expect(h.connection.restartCalls).toBe(1);
+  });
+
+  it('leaves a route that keeps receiving after a network change alone', async () => {
+    const { h, restarts } = await verifiedCall();
+    const pair = { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 };
+    h.connection.stats.set('pair', pair);
+
+    h.session.recoverIfUnhealthy('online');
+    h.session.recoverIfUnhealthy('online');
+    await settle();
+    pair.bytesReceived = 9_000;
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS * 2);
+
+    expect(restarts).toEqual([]);
+  });
+
+  it('leaves the call alone when the browser already moved to another route after a network change', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.stats.set('pair', { id: 'old', type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });
+
+    h.session.recoverIfUnhealthy('online');
+    await settle();
+    h.connection.stats.set('pair', { id: 'new', type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 100 });
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS);
+
+    expect(restarts).toEqual([]);
+  });
+
+  it('keeps the first network change check when change events keep arriving', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.stats.set('pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });
+
+    h.session.recoverIfUnhealthy('online');
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS - 1_000);
+    h.session.recoverIfUnhealthy('online');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+  });
+
+  it('drops the network change check when the call closes', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.stats.set('pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', bytesReceived: 5_000 });
+
+    h.session.recoverIfUnhealthy('online');
+    h.session.close();
+    await vi.advanceTimersByTimeAsync(NETWORK_CHANGE_RECOVER_MS * 2);
+
+    expect(restarts).toEqual([]);
   });
 
   it('clears every recovery timer on close', async () => {
