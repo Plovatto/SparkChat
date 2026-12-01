@@ -815,6 +815,20 @@ describe('upgrade from a one to one call', () => {
     expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
   });
 
+  it('takes the one to one call over before the following call:ended can stop its media', () => {
+    const order: string[] = [];
+    build({
+      handOver: () => {
+        order.push('handed over');
+        return handedOver();
+      },
+    });
+    socket.on('call:ended', () => order.push('call ended'));
+    socket.serverEmit('group-call:upgraded', upgraded);
+    socket.serverEmit('call:ended', { callId: ONE_TO_ONE, reason: 'completed', endedAt: NOW_ISO });
+    expect(order).toEqual(['handed over', 'call ended']);
+  });
+
   it('ignores an upgrade of a call this device does not hold', async () => {
     handOver.mockReturnValue(null);
     const c = build();
