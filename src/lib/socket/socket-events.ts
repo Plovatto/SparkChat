@@ -317,6 +317,7 @@ export interface CallConfigPayload {
   enabled: boolean;
   relayAvailable: boolean;
   degrade?: CallDegradeWire | null;
+  groups?: true;
 }
 
 export interface CallIceServerEntry {
@@ -350,6 +351,61 @@ export interface CallStatePayload {
   resumable?: boolean;
   peerLive?: boolean;
   media?: CallMediaStateWire;
+}
+
+export type GroupTopologyWire = 'direct' | 'sfu' | 'to-direct';
+export type GroupDegradeWire = 'none' | 'video-low';
+export type GroupCallEndReasonWire = 'completed' | 'alone' | 'max-duration' | 'server-restart' | 'quota-exhausted' | 'cancelled';
+export type GroupCallLeftReasonWire = 'left' | 'removed' | 'connection-lost' | 'lease-expired' | 'blocked';
+export type GroupCallOriginWire = 'room' | 'private';
+export type GroupCallInviteOutcomeWire = 'ringing' | 'accepted' | 'declined' | 'expired';
+
+export interface GroupCallMediaStateWire extends CallMediaStateWire {
+  screen?: boolean;
+}
+
+export interface GroupCallParticipantWire {
+  userId: string;
+  joinedAt: string;
+  live: boolean;
+  media?: GroupCallMediaStateWire;
+}
+
+export interface GroupCallStatePayload {
+  callId: string;
+  origin: GroupCallOriginWire;
+  roomId: string | null;
+  kind: CallKindWire;
+  topology: GroupTopologyWire;
+  epoch: number;
+  createdAt: string;
+  degrade: GroupDegradeWire;
+  participants: GroupCallParticipantWire[];
+  resumable?: true;
+}
+
+export interface GroupCallIncomingPayload {
+  callId: string;
+  origin: GroupCallOriginWire;
+  roomId: string | null;
+  kind: CallKindWire;
+  invitedBy: string;
+  envelope?: string;
+  ringExpiresAt: string;
+}
+
+export interface GroupCallKeyPayload {
+  callId: string;
+  epoch: number;
+  from: string;
+  envelope: string;
+}
+
+export interface GroupCallIceServersResult {
+  callId: string;
+  iceServers: CallIceServerEntry[];
+  expiresAt: string;
+  degrade: GroupDegradeWire;
 }
 
 export interface ServerToClientEvents {
@@ -451,6 +507,19 @@ export interface ServerToClientEvents {
   'call:transfer-accepted': (payload: { callId: string; envelope: string }) => void;
   'call:transfer-failed': (payload: { callId: string }) => void;
   'call:ice-servers-result': (payload: CallIceServersResult) => void;
+  'group-call:incoming': (payload: GroupCallIncomingPayload) => void;
+  'group-call:state': (payload: GroupCallStatePayload | null) => void;
+  'group-call:ended': (payload: { callId: string; reason: GroupCallEndReasonWire; endedAt: string }) => void;
+  'group-call:left': (payload: { callId: string; reason: GroupCallLeftReasonWire }) => void;
+  'group-call:transferred': (payload: { callId: string }) => void;
+  'group-call:ring-ended': (payload: { callId: string }) => void;
+  'group-call:signal': (payload: { callId: string; from: string; envelope: string }) => void;
+  'group-call:keys': (payload: GroupCallKeyPayload) => void;
+  'group-call:ice-servers-result': (payload: GroupCallIceServersResult) => void;
+  'group-call:upgraded': (payload: { fromCallId: string; callId: string }) => void;
+  'group-call:candidates-result': (payload: { callId: string; userIds: string[] }) => void;
+  'group-call:invite-update': (payload: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }) => void;
+  'group-call:availability': (payload: { available: boolean }) => void;
 }
 
 export interface ClientToServerEvents {
@@ -565,9 +634,22 @@ export interface ClientToServerEvents {
   'call:silence': (payload: { callId: string }) => void;
   'call:hangup': (payload: { callId: string }) => void;
   'call:signal': (payload: { callId: string; to: string; envelope: string }) => void;
-  'call:heartbeat': (payload: { callId: string; relayed?: boolean; media?: CallMediaStateWire }) => void;
+  'call:heartbeat': (payload: { callId: string; relayed?: boolean; media?: CallMediaStateWire; device?: string; groups?: true }) => void;
   'call:sync': (payload: { callId?: string | null }) => void;
   'call:ice-servers': (payload: { callId: string; protectIp: boolean }) => void;
   'call:transfer': (payload: { callId: string; envelope: string }) => void;
   'call:transfer-accept': (payload: { callId: string; envelope: string }) => void;
+  'group-call:start': (payload: { callId: string; roomId: string; kind: CallKindWire; device: string }) => void;
+  'group-call:join': (payload: { callId: string; device: string }) => void;
+  'group-call:decline': (payload: { callId: string }) => void;
+  'group-call:leave': (payload: { callId: string }) => void;
+  'group-call:heartbeat': (payload: { callId: string; device: string; relayed?: boolean; media?: GroupCallMediaStateWire }) => void;
+  'group-call:sync': (payload?: { device?: string }) => void;
+  'group-call:signal': (payload: { callId: string; to: string; envelope: string }) => void;
+  'group-call:keys': (payload: { callId: string; epoch: number; envelopes: { to: string; envelope: string }[] }) => void;
+  'group-call:topology-ready': (payload: { callId: string; topology: Exclude<GroupTopologyWire, 'to-direct'> }) => void;
+  'group-call:ice-servers': (payload: { callId: string }) => void;
+  'group-call:invite': (payload: { callId: string; inviteeId: string; envelope: string; device: string }) => void;
+  'group-call:candidates': (payload: { callId: string }) => void;
+  'group-call:availability': () => void;
 }

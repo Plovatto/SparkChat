@@ -95,12 +95,16 @@ function isBase64Url(value: unknown, minLength: number, maxLength: number): valu
   return typeof value === 'string' && value.length >= minLength && value.length <= maxLength && BASE64URL.test(value);
 }
 
-function isId(value: unknown): value is string {
+export function isId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 }
 
-function isCallId(value: unknown): value is string {
+export function isCallId(value: unknown): value is string {
   return isBase64Url(value, 22, 22);
+}
+
+export function isCallKind(value: unknown): value is CallKind {
+  return value === 'voice' || value === 'video';
 }
 
 function isDeviceId(value: unknown): value is string {
@@ -115,7 +119,7 @@ function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -196,7 +200,7 @@ async function openSigned(
 
 function inviteFields(body: Record<string, unknown>): string[] | null {
   const { callId, roomId, kind, callerId, calleeId, ekA, ts } = body;
-  if (!isCallId(callId) || !isId(roomId) || (kind !== 'voice' && kind !== 'video')) {
+  if (!isCallId(callId) || !isId(roomId) || !isCallKind(kind)) {
     return null;
   }
   if (!isId(callerId) || !isId(calleeId) || !isEphemeralKey(ekA) || !isTimestamp(ts)) {

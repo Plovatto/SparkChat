@@ -35,6 +35,7 @@ import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
 import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
 import type { LocalMedia } from './media-devices';
+import { readMediaState, type CallMediaState } from './media-state';
 import { onPageResume } from './page-resume';
 import type { ConnectionStatus, ControlMessage, DegradeStep, IceRefresh, RestartReason, ScreenInfo } from './peer-session';
 import type { ShareAudio } from './share-audio';
@@ -221,19 +222,6 @@ interface OtherDeviceCall {
   role: 'caller' | 'callee';
   answeredAt: string | null;
   media?: CallMediaState | null;
-}
-
-interface CallMediaState {
-  muted: boolean;
-  camera: boolean;
-}
-
-function readMediaState(value: unknown): CallMediaState | null {
-  if (!value || typeof value !== 'object') {
-    return null;
-  }
-  const { muted, camera } = value as Record<string, unknown>;
-  return typeof muted === 'boolean' && typeof camera === 'boolean' ? { muted, camera } : null;
 }
 
 interface RawSignal {
