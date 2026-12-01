@@ -1,16 +1,8 @@
 import type { MessageLinkPreview } from '@lib/socket';
-import { authorizedFetch, type SessionAuth } from './session-auth';
-
-function postJson(path: string, body: unknown, auth: SessionAuth): Promise<Response> {
-  return authorizedFetch(auth, path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-}
+import { postSignedJson, type SessionAuth } from './session-auth';
 
 export async function fetchLinkPreview(url: string, auth: SessionAuth): Promise<MessageLinkPreview | null> {
-  const response = await postJson('/api/link-preview', { url }, auth);
+  const response = await postSignedJson(auth, '/api/link-preview', { url });
 
   if (!response.ok) {
     return null;
@@ -20,7 +12,7 @@ export async function fetchLinkPreview(url: string, auth: SessionAuth): Promise<
 }
 
 export async function fetchLinkPreviewImageBlob(imageUrl: string, auth: SessionAuth): Promise<Blob | null> {
-  const response = await postJson('/api/link-preview/image', { url: imageUrl }, auth);
+  const response = await postSignedJson(auth, '/api/link-preview/image', { url: imageUrl });
 
   if (!response.ok) {
     return null;

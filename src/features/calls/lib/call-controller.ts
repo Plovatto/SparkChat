@@ -33,8 +33,9 @@ import {
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
-import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
+import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
 import type { LocalMedia } from './media-devices';
+import { readMediaState, type CallMediaState } from './media-state';
 import { onPageResume } from './page-resume';
 import type { ConnectionStatus, ControlMessage, DegradeStep, IceRefresh, RestartReason, ScreenInfo } from './peer-session';
 import type { ShareAudio } from './share-audio';
@@ -206,6 +207,18 @@ export interface CallControllerDeps {
   releaseWakeLock: () => void;
   now: () => number;
   tabDevice?: () => string;
+  groupCapable?: () => boolean;
+}
+
+export interface HandedOverCall {
+  callId: string;
+  kind: CallKind;
+  peerId: string;
+  media: LocalMedia | null;
+  screen: MediaStream | null;
+  peerSession: PeerSessionLike | null;
+  remoteStream: MediaStream | null;
+  release: () => void;
 }
 
 export interface NotificationCallAction {
@@ -221,19 +234,6 @@ interface OtherDeviceCall {
   role: 'caller' | 'callee';
   answeredAt: string | null;
   media?: CallMediaState | null;
-}
-
-interface CallMediaState {
-  muted: boolean;
-  camera: boolean;
-}
-
-function readMediaState(value: unknown): CallMediaState | null {
-  if (!value || typeof value !== 'object') {
-    return null;
-  }
-  const { muted, camera } = value as Record<string, unknown>;
-  return typeof muted === 'boolean' && typeof camera === 'boolean' ? { muted, camera } : null;
 }
 
 interface RawSignal {
@@ -313,7 +313,7 @@ export function sanitizeEndReason(reason: unknown): CallEndReason {
   return typeof reason === 'string' && END_REASONS.has(reason) ? (reason as CallEndReason) : 'failed';
 }
 
-function toIceServers(result: CallIceServersResult): RTCIceServer[] {
+export function toIceServers(result: Pick<CallIceServersResult, 'iceServers'>): RTCIceServer[] {
   const servers: RTCIceServer[] = [];
   for (const entry of result.iceServers) {
     const urls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls]).filter((url) => typeof url === 'string' && !PORT_53.test(url));
@@ -959,6 +959,40 @@ export class CallController {
     }
     this.session?.peerSession?.sendControl({ t: 'hangup' });
     this.machine.dispatch({ type: 'hangup-local', callId: state.callId });
+  }
+
+  handOverToGroup(fromCallId: string): HandedOverCall | null {
+    const session = this.session;
+    if (!session || session.callId !== fromCallId || !isCallLive(this.machine.getState())) {
+      return null;
+    }
+    const handed = this.detachMedia(session);
+    this.machine.dispatch({ type: 'remote-ended', callId: fromCallId, reason: 'completed' });
+    this.machine.dispatch({ type: 'dismiss' });
+    return handed;
+  }
+
+  private detachMedia(session: Session): HandedOverCall {
+    const { callId, kind, peerId, media, screen, shareAudio, peerSession } = session;
+    const voice = this.voice;
+    this.voice = null;
+    session.media = null;
+    session.screen = null;
+    session.shareAudio = null;
+    session.peerSession = null;
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      peerSession?.close();
+      voice?.close();
+      shareAudio?.stop();
+      this.deps.stopMedia(media?.stream ?? null);
+      this.deps.stopMedia(screen);
+    };
+    return { callId, kind, peerId, media, screen, peerSession, remoteStream: this.snapshot.remoteStream, release };
   }
 
   dismissNotice(): void {
@@ -2163,6 +2197,9 @@ export class CallController {
       localStream: this.levelVoice(session.media?.stream ?? null),
       sendSignal: (type, payload) => this.sendSignal(session, type, payload),
       refreshIceServers: async () => {
+        if (this.session !== session) {
+          return null;
+        }
         try {
           const refreshed = await this.requestIce(session);
           return refreshed ? { iceServers: toIceServers(refreshed), degrade: toDegrade(refreshed.degrade) } : null;
@@ -2290,7 +2327,14 @@ export class CallController {
     }
     const relayed = this.reportableRoute(callId);
     const media = this.reportableMedia(callId);
-    this.deps.socket.emit('call:heartbeat', { callId, ...(relayed === null ? {} : { relayed }), ...(media ? { media } : {}), ...this.deviceField() });
+    const groups = this.deps.groupCapable?.() === true;
+    this.deps.socket.emit('call:heartbeat', {
+      callId,
+      ...(relayed === null ? {} : { relayed }),
+      ...(media ? { media } : {}),
+      ...(groups ? { groups } : {}),
+      ...this.deviceField(),
+    });
     if (relayed === false) {
       this.session?.peerSession?.dropRelayCredentials();
     }
@@ -2317,7 +2361,7 @@ export class CallController {
     if (!session || !peer || session.callId !== callId || this.machine.getState().phase !== 'active' || !peer.isIceHealthy()) {
       return null;
     }
-    return session.relay.pending === null ? session.relay.relayed : null;
+    return settledRelay(session.relay);
   }
 
   private onNetworkChange(): void {

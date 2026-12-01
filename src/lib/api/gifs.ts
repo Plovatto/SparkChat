@@ -1,5 +1,5 @@
-import { toApiError } from './api-error';
-import { authorizedFetch, type SessionAuth } from './session-auth';
+import { isRecord, toApiError } from './api-error';
+import { authorizedFetch, postSignedJson, type SessionAuth } from './session-auth';
 
 export type GifLocale = 'br' | 'us';
 
@@ -29,19 +29,6 @@ export interface GifSearchRequest extends GifPageRequest {
 
 const LOAD_FAILED_KEY = 'gifs.loadFailed';
 const MEDIA_FAILED_KEY = 'gifs.mediaFailed';
-
-function postJson(path: string, body: unknown, auth: SessionAuth, signal?: AbortSignal): Promise<Response> {
-  return authorizedFetch(auth, path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
 
 function isPositiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -85,7 +72,7 @@ async function requestGifPage(
   auth: SessionAuth,
   signal?: AbortSignal,
 ): Promise<GifPage> {
-  const response = await postJson(path, body, auth, signal);
+  const response = await postSignedJson(auth, path, body, signal);
   const data: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     throw toApiError(data, LOAD_FAILED_KEY);
@@ -114,7 +101,7 @@ export function searchGifs(auth: SessionAuth, request: GifSearchRequest, signal?
 }
 
 export async function fetchGifMedia(url: string, auth: SessionAuth, signal?: AbortSignal): Promise<Blob> {
-  const response = await postJson('/api/gifs/media', { url }, auth, signal);
+  const response = await postSignedJson(auth, '/api/gifs/media', { url }, signal);
   if (!response.ok) {
     throw toApiError(await response.json().catch(() => null), MEDIA_FAILED_KEY);
   }

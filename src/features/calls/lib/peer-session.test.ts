@@ -49,191 +49,11 @@ import {
   type DegradeStep,
   type PeerSessionOptions,
 } from './peer-session';
+import { FakeConnection, FakeTransceiver, LOCAL_FP } from '../../../test/fake-rtc';
 
-const LOCAL_FP = 'AA:AA:AA';
 const REMOTE_FP = 'BB:BB:BB';
 const HOST = 'candidate:1 1 udp 2122260223 192.168.1.5 5000 typ host';
 const RELAY = 'candidate:2 1 udp 41885439 203.0.113.9 6000 typ relay raddr 0.0.0.0 rport 0';
-
-class FakeSender {
-  track: { kind: string } | null;
-  parameters: { encodings: Array<Record<string, unknown>>; degradationPreference?: string } = { encodings: [] };
-  rejectExtended = false;
-  constructor(track: { kind: string } | null) {
-    this.track = track;
-  }
-  failReplaces = 0;
-  replaceTrack(track: { kind: string } | null): Promise<void> {
-    if (this.failReplaces > 0) {
-      this.failReplaces -= 1;
-      return Promise.reject(new Error('replace failed'));
-    }
-    this.track = track;
-    return Promise.resolve();
-  }
-  getParameters() {
-    return structuredClone(this.parameters);
-  }
-  setParameters(parameters: { encodings: Array<Record<string, unknown>>; degradationPreference?: string }): Promise<void> {
-    if (this.rejectExtended && (parameters.degradationPreference !== undefined || parameters.encodings.some((encoding) => 'priority' in encoding))) {
-      return Promise.reject(new Error('unsupported'));
-    }
-    this.parameters = structuredClone(parameters);
-    return Promise.resolve();
-  }
-}
-
-class FakeTransceiver {
-  readonly sender: FakeSender;
-  readonly receiver: { track: { kind: string }; jitterBufferTarget?: number | null };
-  direction = 'sendrecv';
-  codecs: Array<{ mimeType: string; sdpFmtpLine?: string }> | null = null;
-  constructor(kind: string, track: { kind: string } | null) {
-    this.sender = new FakeSender(track);
-    this.receiver = { track: { kind }, jitterBufferTarget: null };
-  }
-  setCodecPreferences(codecs: Array<{ mimeType: string; sdpFmtpLine?: string }>): void {
-    this.codecs = codecs;
-  }
-}
-
-class FakeChannel {
-  readyState = 'open';
-  sent: string[] = [];
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  constructor(
-    readonly label: string,
-    readonly init: unknown,
-  ) {}
-  send(data: string): void {
-    this.sent.push(data);
-  }
-  close(): void {
-    this.readyState = 'closed';
-  }
-}
-
-class FakeConnection {
-  signalingState = 'stable';
-  iceConnectionState = 'new';
-  connectionState = 'new';
-  localDescription: { type: string; sdp: string } | null = null;
-  remoteDescription: { type: string; sdp: string } | null = null;
-  transceivers: FakeTransceiver[] = [];
-  channels: FakeChannel[] = [];
-  added: Array<Record<string, unknown>> = [];
-  restartCalls = 0;
-  closed = false;
-  negotiationPending = false;
-  remoteCertificates: ArrayBuffer[] = [new ArrayBuffer(8)];
-  configuration: Record<string, unknown>;
-  onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
-  onnegotiationneeded: (() => void) | null = null;
-  oniceconnectionstatechange: (() => void) | null = null;
-  ontrack: ((event: unknown) => void) | null = null;
-  onconnectionstatechange: (() => void) | null = null;
-
-  constructor(config: Record<string, unknown>) {
-    this.configuration = { ...config };
-  }
-
-  createDataChannel(label: string, init: unknown): FakeChannel {
-    const channel = new FakeChannel(label, init);
-    this.channels.push(channel);
-    return channel;
-  }
-
-  addTransceiver(source: string | { kind: string }): FakeTransceiver {
-    const kind = typeof source === 'string' ? source : source.kind;
-    const transceiver = new FakeTransceiver(kind, typeof source === 'string' ? null : source);
-    this.transceivers.push(transceiver);
-    if (!this.negotiationPending) {
-      this.negotiationPending = true;
-      queueMicrotask(() => {
-        this.negotiationPending = false;
-        this.onnegotiationneeded?.();
-      });
-    }
-    return transceiver;
-  }
-
-  addTrack(track: { kind: string }): FakeSender {
-    const free = this.transceivers.find((transceiver) => transceiver.receiver.track.kind === track.kind && !transceiver.sender.track);
-    if (free) {
-      free.sender.track = track;
-      return free.sender;
-    }
-    const transceiver = new FakeTransceiver(track.kind, track);
-    this.transceivers.push(transceiver);
-    return transceiver.sender;
-  }
-
-  getTransceivers(): FakeTransceiver[] {
-    return this.transceivers;
-  }
-
-  transport = {
-    state: 'new',
-    onstatechange: null as (() => void) | null,
-    getRemoteCertificates: (): ArrayBuffer[] => this.remoteCertificates,
-  };
-
-  hasTransport = true;
-
-  getReceivers() {
-    return this.hasTransport ? [{ transport: this.transport }] : [];
-  }
-
-  setDtls(state: string): void {
-    this.transport.state = state;
-    this.transport.onstatechange?.();
-  }
-
-  setLocalDescription(): Promise<void> {
-    const type = this.signalingState === 'have-remote-offer' ? 'answer' : 'offer';
-    this.localDescription = { type, sdp: `v=0\r\na=fingerprint:sha-256 ${LOCAL_FP}\r\n` };
-    this.signalingState = type === 'offer' ? 'have-local-offer' : 'stable';
-    return Promise.resolve();
-  }
-
-  setRemoteDescription(description: { type: string; sdp: string }): Promise<void> {
-    this.remoteDescription = description;
-    this.signalingState = description.type === 'offer' ? 'have-remote-offer' : 'stable';
-    return Promise.resolve();
-  }
-
-  addIceCandidate(candidate: Record<string, unknown>): Promise<void> {
-    this.added.push(candidate);
-    return Promise.resolve();
-  }
-
-  restartIce(): void {
-    this.restartCalls += 1;
-  }
-
-  setConfiguration(configuration: Record<string, unknown>): void {
-    this.configuration = { ...this.configuration, ...configuration };
-  }
-
-  getConfiguration(): Record<string, unknown> {
-    return this.configuration;
-  }
-
-  stats = new Map<string, Record<string, unknown>>();
-
-  getStats(): Promise<Map<string, Record<string, unknown>>> {
-    return Promise.resolve(this.stats);
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-
-  setIce(state: string): void {
-    this.iceConnectionState = state;
-    this.oniceconnectionstatechange?.();
-  }
-}
 
 interface Harness {
   session: PeerSession;
@@ -1997,10 +1817,10 @@ describe('local description munging', () => {
   it('sets the offer with share audio stereo enabled and sends the same description', async () => {
     const h = build('caller');
     const offer = 'v=0\r\na=fingerprint:sha-256 AA:AA:AA\r\nm=audio 9 X 111\r\na=rtpmap:111 opus/48000/2\r\nm=audio 9 X 111\r\na=rtpmap:111 opus/48000/2\r\n';
-    const applied: Array<{ type: string; sdp: string } | undefined> = [];
+    const applied: Array<{ type: RTCSdpType; sdp: string } | undefined> = [];
     const connection = h.connection as unknown as Record<string, unknown>;
     connection.createOffer = () => Promise.resolve({ type: 'offer', sdp: offer });
-    connection.setLocalDescription = (description?: { type: string; sdp: string }) => {
+    connection.setLocalDescription = (description?: { type: RTCSdpType; sdp: string }) => {
       applied.push(description);
       h.connection.localDescription = description ?? null;
       h.connection.signalingState = 'have-local-offer';
@@ -2021,7 +1841,7 @@ describe('local description munging', () => {
     const applied: string[] = [];
     const connection = h.connection as unknown as Record<string, unknown>;
     connection.createOffer = () => Promise.resolve({ type: 'offer', sdp: offer });
-    connection.setLocalDescription = (description: { type: string; sdp: string }) => {
+    connection.setLocalDescription = (description: { type: RTCSdpType; sdp: string }) => {
       applied.push(description.sdp);
       if (description.sdp !== offer) {
         return Promise.reject(new Error('rejected'));

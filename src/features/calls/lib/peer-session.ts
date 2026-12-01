@@ -290,14 +290,30 @@ function defaultDeps(): PeerSessionDeps {
     hashCertificate: defaultHashCertificate,
     createStream: () => new MediaStream(),
     now: () => Date.now(),
-    codecCapabilities: (kind) => {
-      try {
-        return typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function' ? (RTCRtpReceiver.getCapabilities(kind)?.codecs ?? []) : [];
-      } catch {
-        return [];
-      }
-    },
+    codecCapabilities: receiverCodecCapabilities,
   };
+}
+
+export function receiverCodecCapabilities(kind: 'audio' | 'video'): RTCRtpCodec[] {
+  try {
+    return typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function' ? (RTCRtpReceiver.getCapabilities(kind)?.codecs ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function setTunedLocalDescription(connection: RTCPeerConnection, type: RTCSdpType, sdp: string): Promise<string> {
+  const tuned = tuneAudioSdp(sdp);
+  try {
+    await connection.setLocalDescription({ type, sdp: tuned });
+    return tuned;
+  } catch (error) {
+    if (tuned === sdp) {
+      throw error;
+    }
+    await connection.setLocalDescription({ type, sdp });
+    return sdp;
+  }
 }
 
 function mimeOf(codec: RTCRtpCodec): string {
@@ -702,16 +718,7 @@ export class PeerSession {
       return;
     }
     const description = kind === 'offer' ? await connection.createOffer(options) : await connection.createAnswer();
-    const original = description.sdp ?? '';
-    const tuned = tuneAudioSdp(original);
-    try {
-      await connection.setLocalDescription({ type: description.type, sdp: tuned });
-    } catch (error) {
-      if (tuned === original) {
-        throw error;
-      }
-      await connection.setLocalDescription({ type: description.type, sdp: original });
-    }
+    await setTunedLocalDescription(connection, description.type, description.sdp ?? '');
   }
 
   private async negotiate(): Promise<void> {

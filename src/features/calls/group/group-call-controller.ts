@@ -1,0 +1,708 @@
+import { isCallKind, newCallId, type CallKind } from '@lib/e2ee/call-crypto';
+import type { CurrentIdentity } from '@lib/e2ee/current-identity';
+import type {
+  GroupCallEndReasonWire,
+  GroupCallIceServersResult,
+  GroupCallIncomingPayload,
+  GroupCallLeftReasonWire,
+  GroupCallOriginWire,
+  GroupDegradeWire,
+  GroupTopologyWire,
+  SocketErrorPayload,
+} from '@lib/socket/socket-events';
+import type { SimulcastLayer } from '../api/sfu-api';
+import { HEARTBEAT_INTERVAL_MS, type CallSocket, type HandedOverCall } from '../lib/call-controller';
+import { onPageResume } from '../lib/page-resume';
+import type { TabOwnership } from '../lib/tab-ownership';
+import { cancelInterval, cancelTimeout } from '../lib/timers';
+import { readGroupCallState, readGroupKeyPayload, sanitizeGroupEndReason, sanitizeGroupLeftReason, type GroupParticipant } from './group-call-state';
+import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './group-media-engine';
+import type { GroupSupport } from './group-support';
+
+const GROUP_ICE_SERVERS_TIMEOUT_MS = 8_000;
+const MAX_REMEMBERED_KINDS = 32;
+
+export type GroupCallPhase = 'idle' | 'joining' | 'active' | 'reconnecting' | 'ended';
+
+export type GroupCallNotice =
+  | 'unsupported-browser'
+  | 'other-tab'
+  | 'busy'
+  | 'disabled'
+  | 'unavailable'
+  | 'full'
+  | 'quota-exhausted'
+  | 'removed'
+  | 'blocked'
+  | 'lease-expired'
+  | 'connection-lost'
+  | 'transferred'
+  | 'untrusted-participant'
+  | 'server-error';
+
+export interface GroupCallSnapshot {
+  phase: GroupCallPhase;
+  callId: string | null;
+  origin: 'room' | 'private' | null;
+  roomId: string | null;
+  kind: CallKind | null;
+  topology: GroupTopologyWire | null;
+  degrade: GroupDegradeWire;
+  participants: GroupParticipant[];
+  endReason: GroupCallEndReasonWire | GroupCallLeftReasonWire | null;
+  notice: { kind: GroupCallNotice; code?: string } | null;
+  untrusted: string[];
+  groupsEnabled: boolean;
+  supported: boolean;
+  media: GroupMediaSnapshot;
+}
+
+export interface GroupCallControllerDeps {
+  socket: CallSocket;
+  getIdentity: () => CurrentIdentity | null;
+  tabs: TabOwnership;
+  tabDevice: () => string;
+  support: () => GroupSupport;
+  isOneToOneLive: () => boolean;
+  handOver: (fromCallId: string) => HandedOverCall | null;
+  createEngine: (io: GroupEngineIo) => GroupMediaEngine;
+  onPageResume?: (handler: () => void) => () => void;
+  acquireWakeLock: () => void;
+  releaseWakeLock: () => void;
+  now: () => number;
+}
+
+interface Entry {
+  callId: string;
+  origin: GroupCallOriginWire | null;
+  roomId: string | null;
+  kind: CallKind;
+  handover: HandedOverCall | null;
+  announcement: { event: 'group-call:start' | 'group-call:join' | 'group-call:sync'; payload: Record<string, string> };
+}
+
+interface PendingIce {
+  promise: Promise<GroupCallIceServersResult | null>;
+  resolve: (result: GroupCallIceServersResult | null) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface Session {
+  callId: string;
+  engine: GroupMediaEngine;
+  handedOver: boolean;
+  announced: boolean;
+  confirmed: boolean;
+  reportedMedia: string;
+  heartbeat: ReturnType<typeof setInterval> | null;
+  ice: PendingIce | null;
+  detach: Array<() => void>;
+}
+
+type Notice = GroupCallSnapshot['notice'];
+
+interface Ending {
+  endReason: GroupCallSnapshot['endReason'];
+  notice: Notice;
+}
+
+const JOIN_REFUSALS: ReadonlyMap<string, GroupCallNotice> = new Map([
+  ['groupCall.unavailable', 'unavailable'],
+  ['groupCall.full', 'full'],
+  ['groupCall.disabled', 'disabled'],
+]);
+
+const IDLE_MEDIA: GroupMediaSnapshot = {
+  localStream: null,
+  screenStream: null,
+  muted: false,
+  cameraOn: false,
+  screenSharing: false,
+  movieMode: false,
+  route: null,
+  remotes: [],
+  quality: null,
+  unstable: false,
+  selfSpeaking: false,
+  failure: null,
+};
+
+function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnapshot {
+  return {
+    phase: 'idle',
+    callId: null,
+    origin: null,
+    roomId: null,
+    kind: null,
+    topology: null,
+    degrade: 'none',
+    participants: [],
+    endReason: null,
+    notice: null,
+    untrusted: [],
+    groupsEnabled,
+    supported,
+    media: IDLE_MEDIA,
+  };
+}
+
+function mediaKey(engine: GroupMediaEngine): string {
+  return JSON.stringify(engine.mediaState());
+}
+
+export class GroupCallController {
+  private readonly deps: GroupCallControllerDeps;
+  private readonly listeners = new Set<() => void>();
+  private readonly detach: Array<() => void> = [];
+  private readonly callKinds = new Map<string, CallKind>();
+  private readonly closedCallIds = new Set<string>();
+  private snapshot: GroupCallSnapshot;
+  private session: Session | null = null;
+  private preparing = false;
+  private disposed = false;
+
+  constructor(deps: GroupCallControllerDeps) {
+    this.deps = deps;
+    this.snapshot = idleSnapshot(false, deps.support().supported);
+    this.bindSocket();
+    this.bindPage();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): GroupCallSnapshot => this.snapshot;
+
+  start(input: { roomId: string; kind: CallKind }): Promise<void> {
+    const { roomId, kind } = input;
+    return this.enter(async () => {
+      const callId = await newCallId();
+      return {
+        callId,
+        origin: 'room',
+        roomId,
+        kind,
+        handover: null,
+        announcement: { event: 'group-call:start', payload: { callId, roomId, kind } },
+      };
+    });
+  }
+
+  join(callId: string): Promise<void> {
+    return this.enter(() =>
+      Promise.resolve<Entry>({
+        callId,
+        origin: null,
+        roomId: null,
+        kind: this.callKinds.get(callId) ?? 'voice',
+        handover: null,
+        announcement: { event: 'group-call:join', payload: { callId } },
+      }),
+    );
+  }
+
+  decline(callId: string): void {
+    this.deps.socket.emit('group-call:decline', { callId });
+  }
+
+  leave(): void {
+    const session = this.session;
+    if (!session) {
+      return;
+    }
+    this.notifyLeave(session);
+    this.finish(session, { endReason: 'left', notice: null });
+  }
+
+  setMuted(muted: boolean): void {
+    const session = this.session;
+    if (!session) {
+      return;
+    }
+    session.engine.setMuted(muted);
+    this.reportMediaChange(session);
+  }
+
+  setCamera(on: boolean): Promise<void> {
+    return this.changeMedia((engine) => engine.setCamera(on));
+  }
+
+  setScreen(on: boolean): Promise<void> {
+    return this.changeMedia((engine) => engine.setScreen(on));
+  }
+
+  setMovieMode(on: boolean): Promise<void> {
+    return this.changeMedia((engine) => engine.setMovieMode(on));
+  }
+
+  setPreferredLayer(userId: string, layer: SimulcastLayer): void {
+    this.session?.engine.setPreferredLayer(userId, layer);
+  }
+
+  dismiss(): void {
+    if (this.session) {
+      this.update({ notice: null });
+      return;
+    }
+    this.update(idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported));
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.listeners.clear();
+    this.leave();
+    for (const undo of this.detach.splice(0)) {
+      undo();
+    }
+  }
+
+  private update(patch: Partial<GroupCallSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of Array.from(this.listeners)) {
+      listener();
+    }
+  }
+
+  private bindSocket(): void {
+    const { socket } = this.deps;
+    const handlers: Array<[string, (...args: never[]) => void]> = [
+      ['call:config', (payload: { groups?: unknown }) => this.update({ groupsEnabled: payload.groups === true })],
+      ['group-call:incoming', (payload: GroupCallIncomingPayload) => this.onIncoming(payload)],
+      ['group-call:state', (payload: unknown) => this.onState(payload)],
+      ['group-call:keys', (payload: unknown) => this.onKeys(payload)],
+      ['group-call:signal', (payload: { callId: string; from: string; envelope: string }) => this.sessionFor(payload.callId)?.engine.receiveSignal(payload.from, payload.envelope)],
+      ['group-call:ice-servers-result', (payload: GroupCallIceServersResult) => this.onIceResult(payload)],
+      ['group-call:ended', (payload: { callId: string; reason: unknown }) => this.onEnded(payload)],
+      ['group-call:left', (payload: { callId: string; reason: unknown }) => this.onLeft(payload)],
+      ['group-call:transferred', (payload: { callId: string }) => this.onTransferred(payload)],
+      ['group-call:upgraded', (payload: { fromCallId: string; callId: string }) => this.onUpgraded(payload)],
+      ['error', (payload: SocketErrorPayload) => this.onSocketError(payload)],
+      ['connect', () => this.resync()],
+      ['disconnect', () => this.onDisconnect()],
+      ['user:resumed', () => this.resync()],
+      ['user:registered', () => this.resync()],
+    ];
+    for (const [event, handler] of handlers) {
+      socket.on(event, handler);
+      this.detach.push(() => socket.off(event, handler));
+    }
+  }
+
+  private bindPage(): void {
+    this.detach.push((this.deps.onPageResume ?? onPageResume)(() => this.onResumed()));
+    if (typeof window !== 'undefined') {
+      const online = () => this.onOnline();
+      window.addEventListener('online', online);
+      this.detach.push(() => window.removeEventListener('online', online));
+    }
+  }
+
+  private refusal(): GroupCallNotice | null {
+    if (!this.deps.support().supported) {
+      return 'unsupported-browser';
+    }
+    if (this.deps.isOneToOneLive()) {
+      return 'busy';
+    }
+    return this.snapshot.groupsEnabled ? null : 'disabled';
+  }
+
+  private async enter(prepare: () => Promise<Entry>): Promise<void> {
+    if (this.disposed || this.preparing || this.session) {
+      return;
+    }
+    const refusal = this.refusal();
+    if (refusal) {
+      this.update({ notice: { kind: refusal } });
+      return;
+    }
+    const identity = this.deps.getIdentity();
+    if (!identity) {
+      return;
+    }
+    this.preparing = true;
+    let opened: { entry: Entry; session: Session } | null = null;
+    try {
+      if (await this.deps.tabs.claimCall()) {
+        const entry = await prepare();
+        if (!this.disposed) {
+          opened = { entry, session: this.open(entry) };
+        }
+      } else {
+        this.update({ notice: { kind: 'other-tab' } });
+      }
+    } finally {
+      this.preparing = false;
+      if (!opened) {
+        this.deps.tabs.releaseCall();
+      }
+    }
+    if (opened) {
+      await this.launch(opened.session, opened.entry, identity.userId);
+    }
+  }
+
+  private open(entry: Entry): Session {
+    const { callId, origin, roomId, kind } = entry;
+    const io: GroupEngineIo = {
+      emit: (event, payload) => {
+        if (this.session === session) {
+          this.deps.socket.emit(event, payload);
+        }
+      },
+      requestIceServers: () => this.requestIceServers(session),
+    };
+    const session: Session = {
+      callId,
+      engine: this.deps.createEngine(io),
+      handedOver: entry.handover !== null,
+      announced: false,
+      confirmed: false,
+      reportedMedia: '',
+      heartbeat: null,
+      ice: null,
+      detach: [],
+    };
+    this.session = session;
+    this.closedCallIds.delete(callId);
+    this.update({
+      ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported),
+      phase: 'joining',
+      callId,
+      origin,
+      roomId,
+      kind,
+      media: session.engine.getSnapshot(),
+    });
+    this.deps.acquireWakeLock();
+    session.detach.push(
+      session.engine.subscribe(() => this.onEngineChange(session)),
+      session.engine.onUntrusted((userId) => this.onUntrusted(userId)),
+    );
+    return session;
+  }
+
+  private async launch(session: Session, entry: Entry, selfId: string): Promise<void> {
+    const { callId, kind, handover, announcement } = entry;
+    try {
+      await session.engine.start({ callId, selfId, kind, handover });
+    } catch {
+      this.abort(session, { kind: 'server-error' });
+      return;
+    }
+    if (this.session !== session) {
+      session.engine.stop();
+      return;
+    }
+    if (session.engine.getSnapshot().failure === 'media-denied') {
+      this.abort(session, null);
+      return;
+    }
+    session.announced = true;
+    session.reportedMedia = mediaKey(session.engine);
+    this.deps.socket.emit(announcement.event, { ...announcement.payload, device: this.deps.tabDevice() });
+    session.heartbeat = setInterval(() => this.sendHeartbeat(session), HEARTBEAT_INTERVAL_MS);
+  }
+
+  private abort(session: Session, notice: Notice): void {
+    if (this.session !== session) {
+      return;
+    }
+    this.notifyLeave(session);
+    this.finish(session, { endReason: null, notice });
+  }
+
+  private notifyLeave(session: Session): void {
+    if (session.announced || session.handedOver) {
+      this.deps.socket.emit('group-call:leave', { callId: session.callId });
+    }
+  }
+
+  private finish(session: Session, ending: Ending): void {
+    if (this.session !== session) {
+      return;
+    }
+    this.session = null;
+    this.closedCallIds.add(session.callId);
+    this.callKinds.delete(session.callId);
+    session.heartbeat = cancelInterval(session.heartbeat);
+    this.settleIce(session, null);
+    for (const undo of session.detach.splice(0)) {
+      undo();
+    }
+    const { failure } = session.engine.getSnapshot();
+    session.engine.stop();
+    this.deps.releaseWakeLock();
+    this.deps.tabs.releaseCall();
+    this.update({ ...ending, phase: 'ended', topology: null, degrade: 'none', participants: [], media: { ...IDLE_MEDIA, failure } });
+  }
+
+  private sessionFor(callId: string): Session | null {
+    return this.session?.callId === callId ? this.session : null;
+  }
+
+  private announcedSession(): Session | null {
+    return this.session?.announced ? this.session : null;
+  }
+
+  private participationOf(callId: string): Session | null {
+    const session = this.sessionFor(callId);
+    return session && (session.confirmed || session.handedOver) ? session : null;
+  }
+
+  private onIncoming(payload: GroupCallIncomingPayload): void {
+    if (isCallKind(payload.kind)) {
+      this.rememberKind(payload.callId, payload.kind);
+    }
+  }
+
+  private rememberKind(callId: string, kind: CallKind): void {
+    this.callKinds.delete(callId);
+    this.callKinds.set(callId, kind);
+    for (const oldest of this.callKinds.keys()) {
+      if (this.callKinds.size <= MAX_REMEMBERED_KINDS) {
+        break;
+      }
+      this.callKinds.delete(oldest);
+    }
+  }
+
+  private onState(payload: unknown): void {
+    const state = readGroupCallState(payload);
+    if (state && !this.closedCallIds.has(state.callId)) {
+      this.rememberKind(state.callId, state.kind);
+    }
+    const session = this.announcedSession();
+    if (!session || (state && state.callId !== session.callId && this.closedCallIds.has(state.callId))) {
+      return;
+    }
+    if (!state || state.callId !== session.callId) {
+      this.finish(session, { endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
+      return;
+    }
+    const first = !session.confirmed;
+    session.confirmed = true;
+    const { origin, roomId, kind, topology, degrade, participants } = state;
+    this.update({ phase: 'active', origin, roomId, kind, topology, degrade, participants });
+    session.engine.applyState(state);
+    if (first) {
+      this.sendHeartbeat(session);
+    }
+  }
+
+  private onKeys(payload: unknown): void {
+    const key = readGroupKeyPayload(payload);
+    if (key) {
+      this.session?.engine.receiveKeys(key);
+    }
+  }
+
+  private onIceResult(result: GroupCallIceServersResult): void {
+    const session = this.sessionFor(result.callId);
+    if (session) {
+      this.settleIce(session, result);
+    }
+  }
+
+  private requestIceServers(session: Session): Promise<GroupCallIceServersResult | null> {
+    if (this.session !== session) {
+      return Promise.resolve(null);
+    }
+    if (session.ice) {
+      return session.ice.promise;
+    }
+    let resolve: PendingIce['resolve'] = () => undefined;
+    const promise = new Promise<GroupCallIceServersResult | null>((done) => {
+      resolve = done;
+    });
+    session.ice = { promise, resolve, timer: setTimeout(() => this.settleIce(session, null), GROUP_ICE_SERVERS_TIMEOUT_MS) };
+    this.deps.socket.emit('group-call:ice-servers', { callId: session.callId });
+    return promise;
+  }
+
+  private settleIce(session: Session, result: GroupCallIceServersResult | null): void {
+    const pending = session.ice;
+    if (!pending) {
+      return;
+    }
+    session.ice = null;
+    cancelTimeout(pending.timer);
+    pending.resolve(result);
+  }
+
+  private onEnded(payload: { callId: string; reason: unknown }): void {
+    const session = this.sessionFor(payload.callId);
+    if (!session) {
+      return;
+    }
+    const endReason = sanitizeGroupEndReason(payload.reason);
+    this.finish(session, { endReason, notice: endReason === 'quota-exhausted' ? { kind: endReason } : null });
+  }
+
+  private onLeft(payload: { callId: string; reason: unknown }): void {
+    const session = this.participationOf(payload.callId);
+    if (!session) {
+      return;
+    }
+    const endReason = sanitizeGroupLeftReason(payload.reason);
+    this.finish(session, { endReason, notice: endReason === 'left' ? null : { kind: endReason } });
+  }
+
+  private onTransferred(payload: { callId: string }): void {
+    const session = this.participationOf(payload.callId);
+    if (session) {
+      this.finish(session, { endReason: null, notice: { kind: 'transferred' } });
+    }
+  }
+
+  private onUpgraded({ fromCallId, callId }: { fromCallId: string; callId: string }): void {
+    if (this.disposed || this.preparing || this.session) {
+      return;
+    }
+    const handover = this.deps.handOver(fromCallId);
+    if (!handover) {
+      return;
+    }
+    const identity = this.deps.getIdentity();
+    if (!identity) {
+      handover.release();
+      return;
+    }
+    const entry: Entry = {
+      callId,
+      origin: 'private',
+      roomId: null,
+      kind: handover.kind,
+      handover,
+      announcement: { event: 'group-call:sync', payload: {} },
+    };
+    const session = this.open(entry);
+    void this.reclaimTab();
+    void this.launch(session, entry, identity.userId);
+  }
+
+  private async reclaimTab(): Promise<void> {
+    await Promise.resolve();
+    await this.deps.tabs.claimCall();
+    if (!this.session) {
+      this.deps.tabs.releaseCall();
+    }
+  }
+
+  private onSocketError(payload: SocketErrorPayload): void {
+    const { event } = payload;
+    const session = this.session;
+    if (!session || typeof event !== 'string' || !event.startsWith('group-call:')) {
+      return;
+    }
+    const code = payload.code ?? 'groupCall.error';
+    if (code === 'groupCall.staleEpoch') {
+      session.engine.resendKeys();
+      return;
+    }
+    if (event === 'group-call:ice-servers') {
+      this.settleIce(session, null);
+      if (code === 'call.rateLimited') {
+        return;
+      }
+    }
+    if (!session.announced || session.confirmed) {
+      return;
+    }
+    const refusal = JOIN_REFUSALS.get(code);
+    if (refusal) {
+      this.finish(session, { endReason: null, notice: { kind: refusal } });
+    } else if (event === 'group-call:start' || event === 'group-call:join') {
+      this.finish(session, { endReason: null, notice: { kind: 'server-error', code } });
+    }
+  }
+
+  private onEngineChange(session: Session): void {
+    this.update({ media: session.engine.getSnapshot() });
+    this.reportMediaChange(session);
+  }
+
+  private onUntrusted(userId: string): void {
+    if (!this.snapshot.untrusted.includes(userId)) {
+      this.update({ untrusted: [...this.snapshot.untrusted, userId], notice: { kind: 'untrusted-participant' } });
+    }
+  }
+
+  private async changeMedia(change: (engine: GroupMediaEngine) => Promise<boolean>): Promise<void> {
+    const session = this.session;
+    if (!session) {
+      return;
+    }
+    await change(session.engine);
+    this.reportMediaChange(session);
+  }
+
+  private reportMediaChange(session: Session): void {
+    if (mediaKey(session.engine) !== session.reportedMedia) {
+      this.sendHeartbeat(session);
+    }
+  }
+
+  private sendHeartbeat(session: Session): void {
+    if (this.session !== session || !session.announced || this.deps.socket.connected === false) {
+      return;
+    }
+    const relayed = session.engine.relayed();
+    session.reportedMedia = mediaKey(session.engine);
+    this.deps.socket.emit('group-call:heartbeat', {
+      callId: session.callId,
+      device: this.deps.tabDevice(),
+      media: session.engine.mediaState(),
+      ...(relayed === null ? {} : { relayed }),
+    });
+    if (relayed === false) {
+      session.engine.dropRelayCredentials();
+    }
+  }
+
+  private onDisconnect(): void {
+    if (this.session) {
+      this.update({ phase: 'reconnecting' });
+    }
+  }
+
+  private resync(): void {
+    const session = this.announcedSession();
+    if (!session) {
+      return;
+    }
+    this.deps.socket.emit('group-call:sync', { device: this.deps.tabDevice() });
+    session.engine.resume('resync');
+  }
+
+  private onResumed(): void {
+    const session = this.announcedSession();
+    if (!session) {
+      return;
+    }
+    if (this.deps.socket.connected === false) {
+      this.deps.socket.connect?.();
+      session.engine.resume('resync');
+      return;
+    }
+    this.resync();
+  }
+
+  private onOnline(): void {
+    const session = this.announcedSession();
+    if (!session) {
+      return;
+    }
+    if (this.deps.socket.connected === false) {
+      this.deps.socket.connect?.();
+    }
+    session.engine.resume('online');
+  }
+}

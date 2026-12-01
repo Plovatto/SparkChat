@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CallCryptoModule from '@lib/e2ee/call-crypto';
-import type { PinnedPeer, SignalType } from '@lib/e2ee/call-crypto';
+import type { PinnedPeer } from '@lib/e2ee/call-crypto';
 import type { CurrentIdentity } from '@lib/e2ee/current-identity';
 import { generateIdentity } from '@lib/e2ee/identity';
 import { buildSigningProof } from '@lib/e2ee/signing';
@@ -13,9 +13,6 @@ import {
   HEARTBEAT_INTERVAL_MS,
   sanitizeEndReason,
   type CallControllerDeps,
-  type CallSocket,
-  type PeerSessionFactoryOptions,
-  type PeerSessionLike,
   HANGUP_RETRY_MS,
   OTHER_DEVICE_RECHECK_MS,
   type ResolvedPeer,
@@ -23,6 +20,8 @@ import {
 import { onPageResume, type ResumeSource } from './page-resume';
 import { createTabOwnership } from './tab-ownership';
 import type { VoiceLeveler } from './voice-leveler';
+import { FakeSocket } from '../../../test/fake-call-socket';
+import { FakePeer } from '../../../test/fake-peer-session';
 
 const derivedKeys = vi.hoisted(() => [] as Array<{ send: Uint8Array; receive: Uint8Array }>);
 
@@ -37,143 +36,6 @@ vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => {
     },
   };
 });
-
-type Handler = (...args: unknown[]) => void;
-
-class FakeSocket implements CallSocket {
-  connected = false;
-  connects = 0;
-  readonly handlers = new Map<string, Set<Handler>>();
-  readonly emitted: Array<{ event: string; payload: Record<string, unknown> }> = [];
-  onEmit: ((event: string, payload: Record<string, unknown>) => void) | null = null;
-
-  on(event: string, handler: (...args: never[]) => void): this {
-    const set = this.handlers.get(event) ?? new Set<Handler>();
-    set.add(handler as Handler);
-    this.handlers.set(event, set);
-    return this;
-  }
-
-  off(event: string, handler: (...args: never[]) => void): this {
-    this.handlers.get(event)?.delete(handler as Handler);
-    return this;
-  }
-
-  connect(): this {
-    this.connects += 1;
-    return this;
-  }
-
-  emit(event: string, ...args: unknown[]): this {
-    const payload = (args[0] ?? {}) as Record<string, unknown>;
-    this.emitted.push({ event, payload });
-    this.onEmit?.(event, payload);
-    return this;
-  }
-
-  receive(event: string, payload: unknown): void {
-    for (const handler of Array.from(this.handlers.get(event) ?? [])) {
-      handler(payload);
-    }
-  }
-
-  sent(event: string): Array<Record<string, unknown>> {
-    return this.emitted.filter((entry) => entry.event === event).map((entry) => entry.payload);
-  }
-}
-
-class FakePeer implements PeerSessionLike {
-  started = false;
-  closed = false;
-  restarts = 0;
-  received: Array<{ type: SignalType; payload: Record<string, unknown> }> = [];
-  controls: unknown[] = [];
-  muted: boolean | null = null;
-  videoTrack: unknown = undefined;
-  constructor(readonly options: PeerSessionFactoryOptions) {}
-  start(): void {
-    this.started = true;
-  }
-  receiveSignal(type: SignalType, payload: Record<string, unknown>): Promise<void> {
-    this.received.push({ type, payload });
-    return Promise.resolve();
-  }
-  restartIce(): void {
-    this.restarts += 1;
-  }
-  recoveries: string[] = [];
-  recoverIfUnhealthy(reason: string): void {
-    this.recoveries.push(reason);
-  }
-  sendControl(message: unknown): boolean {
-    this.controls.push(message);
-    return true;
-  }
-  setMuted(muted: boolean): void {
-    this.muted = muted;
-  }
-  setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
-    this.videoTrack = track;
-    return Promise.resolve();
-  }
-  setAudioTrack(): Promise<void> {
-    return Promise.resolve();
-  }
-  shareable = true;
-  screenTracks: Array<{ video: unknown; audio: unknown }> = [];
-  screenResult = true;
-  unstableCalls: boolean[] = [];
-  canShareScreen(): boolean {
-    return this.shareable;
-  }
-  screenInfos: unknown[] = [];
-  setScreenTracks(video: MediaStreamTrack | null, audio: MediaStreamTrack | null = null, info: unknown = null): Promise<boolean> {
-    this.screenTracks.push({ video, audio });
-    this.screenInfos.push(info);
-    return Promise.resolve(this.screenResult);
-  }
-  movieCalls: boolean[] = [];
-  setMovieMode(movie: boolean): Promise<void> {
-    this.movieCalls.push(movie);
-    return Promise.resolve();
-  }
-  updateScreenInfo(info: unknown): boolean {
-    this.screenInfos.push(info);
-    return true;
-  }
-  setNetworkUnstable(unstable: boolean): Promise<void> {
-    this.unstableCalls.push(unstable);
-    return Promise.resolve();
-  }
-  applyDegrade(): Promise<void> {
-    return Promise.resolve();
-  }
-  loadLevels: number[] = [];
-  setLoadLevel(level: number): Promise<void> {
-    this.loadLevels.push(level);
-    return Promise.resolve();
-  }
-  keyFrameRequests = 0;
-  requestScreenKeyFrame(): boolean {
-    this.keyFrameRequests += 1;
-    return true;
-  }
-  statsReport: Map<string, Record<string, unknown>> = new Map();
-  getStats(): Promise<RTCStatsReport> {
-    return Promise.resolve(this.statsReport as unknown as RTCStatsReport);
-  }
-  iceHealthy = true;
-  isIceHealthy(): boolean {
-    return this.iceHealthy;
-  }
-  dropped = 0;
-  dropRelayCredentials(): void {
-    this.dropped += 1;
-  }
-  close(): void {
-    this.closed = true;
-  }
-}
 
 interface Party {
   userId: string;
@@ -654,7 +516,7 @@ describe('incoming call gates', () => {
 
     expect(w.b.controller.getSnapshot().state.phase).toBe('idle');
     expect(w.b.rings).toEqual([]);
-    expect(w.b.socket.emitted.filter((entry) => entry.event !== 'call:sync')).toHaveLength(0);
+    expect(w.b.socket.emissions.filter((entry) => entry.event !== 'call:sync')).toHaveLength(0);
   });
 
   it('drops an invite when there is no local private room with exactly the caller and the signed room id', async () => {
@@ -1197,6 +1059,51 @@ describe('server events', () => {
     expect(Array.from(w.a.socket.handlers.values()).reduce((sum, set) => sum + set.size, 0)).toBe(0);
   });
 });
+
+interface FakeLeveler extends VoiceLeveler {
+  inputs: unknown[];
+  volumes: number[];
+  mutes: boolean[];
+  lights: boolean[];
+  closed: number;
+}
+
+function micMedia() {
+  const mic = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
+  const tracks: unknown[] = [mic];
+  const stream = {
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks.filter((track) => (track as { kind: string }).kind === 'audio'),
+    getVideoTracks: () => [],
+    addTrack: (track: unknown) => tracks.push(track),
+    removeTrack: (track: unknown) => tracks.splice(tracks.indexOf(track), 1),
+  } as unknown as MediaStream;
+  return { mic, stream };
+}
+
+function fakeLeveler(processed: boolean): FakeLeveler {
+  const output = { kind: 'audio', id: 'leveled', enabled: true } as unknown as MediaStreamTrack;
+  const sendStream = { id: 'send', getAudioTracks: () => [output] } as unknown as MediaStream;
+  const leveler: FakeLeveler = {
+    track: output,
+    processed,
+    inputs: [],
+    volumes: [],
+    mutes: [],
+    lights: [],
+    closed: 0,
+    sendStream: () => sendStream,
+    setInput: (track) => {
+      leveler.inputs.push(track);
+      return output;
+    },
+    setVolume: (volume) => void leveler.volumes.push(volume),
+    setMuted: (muted) => void leveler.mutes.push(muted),
+    setLight: (light) => void leveler.lights.push(light),
+    close: () => void (leveler.closed += 1),
+  };
+  return leveler;
+}
 
 function screenStream(withAudio = true) {
   const listeners: Array<[string, () => void]> = [];
@@ -2216,10 +2123,10 @@ describe('running in the background', () => {
     await vi.advanceTimersByTimeAsync(CALL_RECONNECT_TIMEOUT_MS + 1_000);
 
     w.a.controller.dispose();
-    const emitted = w.a.socket.emitted.length;
+    const emitted = w.a.socket.emissions.length;
     await vi.advanceTimersByTimeAsync(CALL_RECONNECT_MAX_MS * 2);
 
-    expect(w.a.socket.emitted.length).toBe(emitted);
+    expect(w.a.socket.emissions.length).toBe(emitted);
   });
 
   it('does nothing on resume when there is no call', async () => {
@@ -2233,51 +2140,6 @@ describe('running in the background', () => {
 });
 
 describe('voice leveling', () => {
-  interface FakeLeveler extends VoiceLeveler {
-    inputs: unknown[];
-    volumes: number[];
-    mutes: boolean[];
-    lights: boolean[];
-    closed: number;
-  }
-
-  function micMedia() {
-    const mic = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
-    const tracks: unknown[] = [mic];
-    const stream = {
-      getTracks: () => tracks,
-      getAudioTracks: () => tracks.filter((track) => (track as { kind: string }).kind === 'audio'),
-      getVideoTracks: () => [],
-      addTrack: (track: unknown) => tracks.push(track),
-      removeTrack: (track: unknown) => tracks.splice(tracks.indexOf(track), 1),
-    } as unknown as MediaStream;
-    return { mic, stream };
-  }
-
-  function fakeLeveler(processed: boolean): FakeLeveler {
-    const output = { kind: 'audio', id: 'leveled', enabled: true } as unknown as MediaStreamTrack;
-    const sendStream = { id: 'send', getAudioTracks: () => [output] } as unknown as MediaStream;
-    const leveler: FakeLeveler = {
-      track: output,
-      processed,
-      inputs: [],
-      volumes: [],
-      mutes: [],
-      lights: [],
-      closed: 0,
-      sendStream: () => sendStream,
-      setInput: (track) => {
-        leveler.inputs.push(track);
-        return output;
-      },
-      setVolume: (volume) => void leveler.volumes.push(volume),
-      setMuted: (muted) => void leveler.mutes.push(muted),
-      setLight: (light) => void leveler.lights.push(light),
-      close: () => void (leveler.closed += 1),
-    };
-    return leveler;
-  }
-
   async function leveledCall(processed = true) {
     const media = micMedia();
     const levelers: FakeLeveler[] = [];
@@ -3672,5 +3534,147 @@ describe('same tab recovery and glare', () => {
     void w.a.controller.startCall({ roomId: 'room-1', peerId: 'bob', kind: 'voice' });
     await settle();
     expect(w.b.socket.sent('call:accept')).toEqual([]);
+  });
+});
+
+describe('group capability and hand-over', () => {
+  function trackedMedia() {
+    const camera = screenStream();
+    const share = screenStream();
+    const leveler = fakeLeveler(true);
+    const stopped: MediaStream[] = [];
+    const shareAudio = { stops: 0 };
+    const releaseWakeLock = vi.fn();
+    const overrides: Partial<CallControllerDeps> = {
+      acquireMedia: () => Promise.resolve({ stream: camera.stream, cameraFailed: false }),
+      acquireScreen: () => Promise.resolve(share.stream),
+      createShareAudio: (track) => ({ track, controllable: true, setVolume: () => undefined, stop: () => void (shareAudio.stops += 1) }),
+      createVoiceLeveler: () => leveler,
+      stopMedia: (stream) => {
+        if (stream) {
+          stopped.push(stream);
+        }
+      },
+      releaseWakeLock,
+    };
+    return { camera, share, leveler, stopped, shareAudio, releaseWakeLock, overrides };
+  }
+
+  async function sharingCall() {
+    const media = trackedMedia();
+    const w = await world({ alice: media.overrides });
+    await connectCall(w, 'video');
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    const remoteStream = {} as MediaStream;
+    peer.options.onRemoteStream(remoteStream);
+    await w.a.controller.toggleScreenShare();
+    const callId = w.a.controller.getSnapshot().state.callId!;
+    return { w, media, peer, remoteStream, callId };
+  }
+
+  it('sends groups: true on heartbeats only when the client can do group calls', async () => {
+    const w = await world({ alice: { groupCapable: () => true }, bob: { groupCapable: () => false } });
+    w.a.socket.connected = true;
+    w.b.socket.connected = true;
+    await connectCall(w);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+
+    expect(w.a.socket.emitted('call:heartbeat').at(-1)).toMatchObject({ groups: true });
+    expect(w.b.socket.emitted('call:heartbeat').at(-1)).toBeDefined();
+    expect(w.b.socket.emitted('call:heartbeat').at(-1)).not.toHaveProperty('groups');
+
+    const plain = await world();
+    plain.a.socket.connected = true;
+    await connectCall(plain);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
+
+    expect(plain.a.socket.emitted('call:heartbeat').at(-1)).toBeDefined();
+    expect(plain.a.socket.emitted('call:heartbeat').at(-1)).not.toHaveProperty('groups');
+  });
+
+  it('hands the live media over and goes idle without stopping or closing anything', async () => {
+    const { w, media, peer, remoteStream, callId } = await sharingCall();
+
+    const handed = w.a.controller.handOverToGroup(callId);
+
+    expect(handed).toMatchObject({ callId, kind: 'video', peerId: 'bob' });
+    expect(handed!.media?.stream).toBe(media.camera.stream);
+    expect(handed!.screen).toBe(media.share.stream);
+    expect(handed!.peerSession).toBe(peer);
+    expect(handed!.remoteStream).toBe(remoteStream);
+    expect(w.a.controller.getSnapshot()).toMatchObject({
+      state: { phase: 'idle' },
+      localStream: null,
+      remoteStream: null,
+      localScreenStream: null,
+      screenSharing: false,
+      voiceTrack: null,
+    });
+    expect(media.releaseWakeLock).toHaveBeenCalled();
+    expect(w.a.rings.at(-1)).toBe('stop');
+    expect(media.stopped).toEqual([]);
+    expect(media.shareAudio.stops).toBe(0);
+    expect(media.leveler.closed).toBe(0);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('ignores everything that follows for the handed-over call', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    w.a.socket.connected = true;
+    w.a.controller.handOverToGroup(callId);
+    const emitted = w.a.socket.emissions.length;
+    const phases: string[] = [];
+    w.a.controller.subscribe(() => phases.push(w.a.controller.getSnapshot().state.phase));
+
+    w.a.socket.serverEmit('call:ended', { callId, reason: 'completed', endedAt: 1 });
+    peer.options.onFatal('late');
+    peer.options.onControl({ t: 'hangup' });
+    peer.options.sendSignal('offer', {});
+    media.share.end();
+    await expect(peer.options.refreshIceServers()).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+
+    expect(phases).toEqual([]);
+    expect(w.a.socket.emissions).toHaveLength(emitted);
+    expect(media.stopped).toEqual([]);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('closes the detached link and stops the detached media on release, once', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    const handed = w.a.controller.handOverToGroup(callId)!;
+    const close = vi.spyOn(peer, 'close');
+
+    handed.release();
+    handed.release();
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(media.stopped).toEqual([media.camera.stream, media.share.stream]);
+    expect(media.shareAudio.stops).toBe(1);
+    expect(media.leveler.closed).toBe(1);
+  });
+
+  it('leaves the handed-over media alone when the controller is disposed', async () => {
+    const { w, media, peer, callId } = await sharingCall();
+    w.a.controller.handOverToGroup(callId);
+
+    w.a.controller.dispose();
+
+    expect(media.stopped).toEqual([]);
+    expect(media.leveler.closed).toBe(0);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('refuses a hand-over for another call id or without a live call', async () => {
+    const { w, peer, callId } = await sharingCall();
+
+    expect(w.a.controller.handOverToGroup('other')).toBeNull();
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+
+    w.a.controller.hangup();
+
+    expect(w.a.controller.handOverToGroup(callId)).toBeNull();
+    expect(peer.closed).toBe(true);
   });
 });
