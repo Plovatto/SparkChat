@@ -39,9 +39,12 @@ export class FrameKeyRing<K> {
 
   addReceive(senderId: string, index: number, key: K): void {
     const time = this.now();
-    const older = (this.receiving.get(senderId) ?? [])
-      .filter((entry) => entry.index !== index && entry.expiresAt > time)
-      .map((entry) => ({ ...entry, expiresAt: time + KEY_RETAIN_MS }));
+    const known = this.receiving.get(senderId) ?? [];
+    if (known.some((entry) => entry.index === index)) {
+      this.receiving.set(senderId, known.map((entry) => (entry.index === index ? { ...entry, key } : entry)));
+      return;
+    }
+    const older = known.map((entry) => (entry.expiresAt > time ? { ...entry, expiresAt: time + KEY_RETAIN_MS } : entry));
     const entries = [...older, { index, key, expiresAt: Number.POSITIVE_INFINITY }];
     this.receiving.set(senderId, entries.slice(-MAX_KEYS_PER_SENDER));
   }

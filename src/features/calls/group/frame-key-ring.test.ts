@@ -60,7 +60,7 @@ describe('frame key ring', () => {
     expect(ring.sendKey()).toEqual({ index: 3, key: 'c' });
   });
 
-  it('replaces the key of a repeated index and makes it current again', () => {
+  it('replaces the key of a repeated index', () => {
     ring.addReceive('bob', 1, 'k1');
     ring.addReceive('bob', 1, 'k1b');
 
@@ -76,6 +76,31 @@ describe('frame key ring', () => {
 
     expect(ring.receiveKey('bob', 1)).toBeNull();
     expect(ring.receiveKey('bob', 2)).toBe('k2');
+  });
+
+  it('keeps the newer key current when an older index is replayed', () => {
+    ring.addReceive('bob', 1, 'k1');
+    ring.addReceive('bob', 2, 'k2');
+    clock.advance(1_000);
+    ring.addReceive('bob', 1, 'k1b');
+
+    expect(ring.receiveKey('bob', 1)).toBe('k1b');
+    clock.advance(KEY_RETAIN_MS - 1_000);
+    expect(ring.receiveKey('bob', 1)).toBeNull();
+    expect(ring.receiveKey('bob', 2)).toBe('k2');
+  });
+
+  it('does not bring an expired index back when it is replayed', () => {
+    ring.addReceive('bob', 1, 'k1');
+    ring.addReceive('bob', 2, 'k2');
+    clock.advance(KEY_RETAIN_MS);
+    ring.addReceive('bob', 1, 'k1');
+
+    expect(ring.receiveKey('bob', 1)).toBeNull();
+    ring.addReceive('bob', 3, 'k3');
+    ring.addReceive('bob', 1, 'k1');
+    expect(ring.receiveKey('bob', 1)).toBeNull();
+    expect(ring.receiveKey('bob', 3)).toBe('k3');
   });
 
   it('forgets one sender and clears everything', () => {
