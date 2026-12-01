@@ -1,7 +1,7 @@
 import { ApiError, toApiError } from '@lib/api/api-error';
 import type { SfuApi, SfuNegotiation, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
 import { FALLBACK_STUN } from '../lib/call-controller';
-import { DISCONNECTED_RESTART_DELAY_MS, screenEncoding, senderParameters, tuneAudioSdp } from '../lib/peer-session';
+import { DISCONNECTED_RESTART_DELAY_MS, receiverCodecCapabilities, screenEncoding, senderParameters, setTunedLocalDescription } from '../lib/peer-session';
 import type { FrameMediaKind } from './frame-cipher';
 import type { FrameCrypto } from './frame-crypto';
 import type { OpenPull, PullKey } from './pull-planner';
@@ -60,10 +60,6 @@ function mediaKind(kind: SfuTrackKind): FrameMediaKind {
   return kind === 'audio' ? 'audio' : 'video';
 }
 
-function receiverCapabilities(kind: 'audio' | 'video'): RTCRtpCodec[] {
-  return globalThis.RTCRtpReceiver?.getCapabilities?.(kind)?.codecs ?? [];
-}
-
 function screenCap() {
   return { ...screenEncoding({ movie: false, relayed: false, degrade: null, width: null, height: null }), priority: SCREEN_PRIORITY };
 }
@@ -90,18 +86,7 @@ function excludeAudioLevel(transceiver: RTCRtpTransceiver): void {
 
 async function createLocalOffer(connection: RTCPeerConnection): Promise<string> {
   const { sdp = '' } = await connection.createOffer();
-  const stripped = stripAudioLevel(sdp);
-  const tuned = tuneAudioSdp(stripped);
-  try {
-    await connection.setLocalDescription({ type: 'offer', sdp: tuned });
-    return tuned;
-  } catch (error) {
-    if (tuned === stripped) {
-      throw error;
-    }
-    await connection.setLocalDescription({ type: 'offer', sdp: stripped });
-    return stripped;
-  }
+  return setTunedLocalDescription(connection, 'offer', stripAudioLevel(sdp));
 }
 
 async function rollback(connection: RTCPeerConnection): Promise<void> {
@@ -398,7 +383,7 @@ export class SfuSession {
   }
 
   private preferCodecs(transceiver: RTCRtpTransceiver, kind: FrameMediaKind): void {
-    const capabilities = (this.options.codecCapabilities ?? receiverCapabilities)(kind);
+    const capabilities = (this.options.codecCapabilities ?? receiverCodecCapabilities)(kind);
     const codecs = kind === 'audio' ? opusOnly(capabilities) : vp8Only(capabilities);
     if (codecs.length > 0) {
       transceiver.setCodecPreferences?.(codecs);
