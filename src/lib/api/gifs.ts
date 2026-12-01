@@ -1,4 +1,4 @@
-import { toApiError } from './api-error';
+import { isRecord, toApiError } from './api-error';
 import { authorizedFetch, postSignedJson, type SessionAuth } from './session-auth';
 
 export type GifLocale = 'br' | 'us';
@@ -29,10 +29,6 @@ export interface GifSearchRequest extends GifPageRequest {
 
 const LOAD_FAILED_KEY = 'gifs.loadFailed';
 const MEDIA_FAILED_KEY = 'gifs.mediaFailed';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
 
 function isPositiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
