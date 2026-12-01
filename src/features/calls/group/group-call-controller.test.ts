@@ -1,0 +1,855 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isCallId } from '@lib/e2ee/call-crypto';
+import type { CurrentIdentity } from '@lib/e2ee/current-identity';
+import type { GroupCallIceServersResult, GroupCallKeyPayload } from '@lib/socket/socket-events';
+import { FakeSocket } from '../../../test/fake-call-socket';
+import { HEARTBEAT_INTERVAL_MS, type HandedOverCall } from '../lib/call-controller';
+import type { GroupMediaState } from '../lib/media-state';
+import { CALL_OWNER_LOCK, createTabOwnership, type LockManagerLike, type TabOwnership } from '../lib/tab-ownership';
+import { GroupCallController, type GroupCallControllerDeps } from './group-call-controller';
+import type { GroupCallServerState } from './group-call-state';
+import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './group-media-engine';
+
+const CALL_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
+const OTHER_CALL_ID = 'BBBBBBBBBBBBBBBBBBBBBB';
+const ONE_TO_ONE = 'CCCCCCCCCCCCCCCCCCCCCC';
+const DEVICE = 'device-1';
+const NOW_ISO = '2026-12-01T10:00:00.000Z';
+
+const STATE_SFU = {
+  callId: CALL_ID,
+  origin: 'room',
+  roomId: 'room-1',
+  kind: 'video',
+  topology: 'sfu',
+  epoch: 1,
+  createdAt: NOW_ISO,
+  degrade: 'none',
+  participants: [
+    { userId: 'alice', joinedAt: NOW_ISO, live: true },
+    { userId: 'bob', joinedAt: NOW_ISO, live: true, media: { muted: false, camera: true } },
+  ],
+};
+
+const KEYS_EPOCH_5 = { callId: CALL_ID, epoch: 5, from: 'bob', envelope: 'sealed' };
+const ICE_RESULT = { callId: CALL_ID, iceServers: [{ urls: 'stun:example.test' }], expiresAt: NOW_ISO, degrade: 'none' as const };
+
+const EMPTY_MEDIA: GroupMediaSnapshot = {
+  localStream: null,
+  screenStream: null,
+  muted: false,
+  cameraOn: true,
+  screenSharing: false,
+  movieMode: false,
+  route: null,
+  remotes: [],
+  quality: null,
+  unstable: false,
+  selfSpeaking: false,
+  failure: null,
+};
+
+class FakeEngine implements GroupMediaEngine {
+  readonly calls: string[] = [];
+  readonly states: GroupCallServerState[] = [];
+  readonly keys: GroupCallKeyPayload[] = [];
+  readonly signals: Array<{ from: string; envelope: string }> = [];
+  readonly iceResults: GroupCallIceServersResult[] = [];
+  readonly resumes: string[] = [];
+  readonly layers: Array<{ userId: string; layer: string }> = [];
+  readonly movieModes: boolean[] = [];
+  readonly startInputs: Array<Parameters<GroupMediaEngine['start']>[0]> = [];
+  startResult: () => Promise<void> = () => Promise.resolve();
+  resendKeysCalls = 0;
+  stops = 0;
+  directRelayed: boolean | null = null;
+  snapshot: GroupMediaSnapshot = { ...EMPTY_MEDIA };
+  private readonly listeners = new Set<() => void>();
+  private readonly untrustedListeners = new Set<(userId: string) => void>();
+
+  constructor(readonly io: GroupEngineIo) {}
+
+  get stopped(): boolean {
+    return this.stops > 0;
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size + this.untrustedListeners.size;
+  }
+
+  start(input: Parameters<GroupMediaEngine['start']>[0]): Promise<void> {
+    this.startInputs.push(input);
+    return this.startResult();
+  }
+
+  applyState(state: GroupCallServerState): void {
+    this.calls.push('applyState');
+    this.states.push(state);
+  }
+
+  receiveKeys(payload: GroupCallKeyPayload): void {
+    this.calls.push('receiveKeys');
+    this.keys.push(payload);
+  }
+
+  receiveSignal(from: string, envelope: string): void {
+    this.signals.push({ from, envelope });
+  }
+
+  receiveIceServers(result: GroupCallIceServersResult): void {
+    this.iceResults.push(result);
+  }
+
+  resendKeys(): void {
+    this.resendKeysCalls += 1;
+  }
+
+  setMuted(muted: boolean): void {
+    this.change({ muted });
+  }
+
+  setCamera(on: boolean): Promise<boolean> {
+    this.change({ cameraOn: on });
+    return Promise.resolve(true);
+  }
+
+  setScreen(on: boolean): Promise<boolean> {
+    this.change({ screenSharing: on });
+    return Promise.resolve(true);
+  }
+
+  setMovieMode(on: boolean): Promise<boolean> {
+    this.movieModes.push(on);
+    this.change({ movieMode: on });
+    return Promise.resolve(true);
+  }
+
+  setPreferredLayer(userId: string, layer: 'high' | 'low'): void {
+    this.layers.push({ userId, layer });
+  }
+
+  resume(reason: 'online' | 'resync'): void {
+    this.resumes.push(reason);
+  }
+
+  mediaState(): GroupMediaState {
+    const { muted, cameraOn, screenSharing } = this.snapshot;
+    return { muted, camera: cameraOn, screen: screenSharing };
+  }
+
+  relayed(): boolean | null {
+    return this.directRelayed;
+  }
+
+  getSnapshot(): GroupMediaSnapshot {
+    return this.snapshot;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  onUntrusted(listener: (userId: string) => void): () => void {
+    this.untrustedListeners.add(listener);
+    return () => {
+      this.untrustedListeners.delete(listener);
+    };
+  }
+
+  stop(): void {
+    this.stops += 1;
+  }
+
+  change(patch: Partial<GroupMediaSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of Array.from(this.listeners)) {
+      listener();
+    }
+  }
+
+  distrust(userId: string): void {
+    for (const listener of Array.from(this.untrustedListeners)) {
+      listener(userId);
+    }
+  }
+}
+
+class FakeTabs implements TabOwnership {
+  readonly tabId = 'tab-1';
+  claimable = true;
+  held = false;
+  released = false;
+
+  claimCall = (): Promise<boolean> => {
+    if (this.claimable) {
+      this.held = true;
+      this.released = false;
+    }
+    return Promise.resolve(this.claimable);
+  };
+
+  releaseCall = (): void => {
+    this.released = this.held;
+    this.held = false;
+  };
+
+  isCallHeldByOtherTab = (): Promise<boolean> => Promise.resolve(false);
+  claimRingtone = (): Promise<boolean> => Promise.resolve(true);
+  releaseRingtone = (): void => undefined;
+  announce = (): void => undefined;
+  announceReleased = (): void => undefined;
+  subscribe = (): (() => void) => () => undefined;
+  dispose = (): void => undefined;
+}
+
+function fakeLocks(held: Set<string>): LockManagerLike {
+  return {
+    request: (name, _options, callback) => {
+      if (held.has(name)) {
+        return callback(null);
+      }
+      held.add(name);
+      return callback({}).finally(() => held.delete(name));
+    },
+    query: () => Promise.resolve({ held: Array.from(held, (name) => ({ name })) }),
+  };
+}
+
+function handedOver(): HandedOverCall {
+  return { callId: ONE_TO_ONE, kind: 'video', peerId: 'bob', media: null, screen: null, peerSession: null, remoteStream: null, release: vi.fn() };
+}
+
+let socket: FakeSocket;
+let tabs: FakeTabs;
+let engines: FakeEngine[];
+let prepareEngine: (engine: FakeEngine) => void;
+let pageResume: () => void;
+let handOver: ReturnType<typeof vi.fn<GroupCallControllerDeps['handOver']>>;
+let wake: string[];
+let browserWindow: EventTarget;
+let controllers: GroupCallController[];
+
+function engine(): FakeEngine {
+  const current = engines.at(-1);
+  if (!current) {
+    throw new Error('no engine was created');
+  }
+  return current;
+}
+
+function build(overrides: Partial<GroupCallControllerDeps> = {}, options: { enabled?: boolean } = {}): GroupCallController {
+  const identity: CurrentIdentity = { userId: 'alice', publicKey: 'key', privateKey: new Uint8Array(32) };
+  const controller = new GroupCallController({
+    socket,
+    getIdentity: () => identity,
+    tabs,
+    tabDevice: () => DEVICE,
+    support: () => ({ supported: true }),
+    isOneToOneLive: () => false,
+    handOver,
+    createEngine: (io) => {
+      const created = new FakeEngine(io);
+      prepareEngine(created);
+      engines.push(created);
+      return created;
+    },
+    onPageResume: (handler) => {
+      pageResume = handler;
+      return () => {
+        pageResume = () => undefined;
+      };
+    },
+    acquireWakeLock: () => wake.push('acquire'),
+    releaseWakeLock: () => wake.push('release'),
+    now: () => Date.now(),
+    ...overrides,
+  });
+  controllers.push(controller);
+  if (options.enabled !== false) {
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: true });
+  }
+  return controller;
+}
+
+async function joined(overrides: Partial<GroupCallControllerDeps> = {}): Promise<GroupCallController> {
+  const controller = build(overrides);
+  await controller.join(CALL_ID);
+  return controller;
+}
+
+async function active(overrides: Partial<GroupCallControllerDeps> = {}): Promise<GroupCallController> {
+  const controller = await joined(overrides);
+  socket.serverEmit('group-call:state', STATE_SFU);
+  return controller;
+}
+
+function flush(): Promise<unknown> {
+  return vi.advanceTimersByTimeAsync(0);
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function fail(event: string, code: string): void {
+  socket.serverEmit('error', { event, code, message: '' });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  browserWindow = new EventTarget();
+  vi.stubGlobal('window', browserWindow);
+  socket = new FakeSocket();
+  socket.connected = true;
+  tabs = new FakeTabs();
+  engines = [];
+  prepareEngine = () => undefined;
+  pageResume = () => undefined;
+  handOver = vi.fn<GroupCallControllerDeps['handOver']>(() => handedOver());
+  wake = [];
+  controllers = [];
+});
+
+afterEach(() => {
+  for (const controller of controllers) {
+    controller.dispose();
+  }
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('local refusals', () => {
+  it('refuses unsupported browsers without emitting anything', async () => {
+    const c = build({ support: () => ({ supported: false, issue: 'no-frame-transform' }) });
+    await c.join(CALL_ID);
+    expect(socket.emitted('group-call:join')).toEqual([]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'idle', supported: false });
+    expect(c.getSnapshot().notice).toEqual({ kind: 'unsupported-browser' });
+    expect(engines).toEqual([]);
+  });
+
+  it('refuses while a one to one call is live', async () => {
+    const c = build({ isOneToOneLive: () => true });
+    await c.start({ roomId: 'room-1', kind: 'video' });
+    expect(c.getSnapshot().notice).toEqual({ kind: 'busy' });
+    expect(socket.emissions).toEqual([]);
+    expect(tabs.held).toBe(false);
+  });
+
+  it('refuses until the server enables group calls', async () => {
+    const c = build({}, { enabled: false });
+    await c.join(CALL_ID);
+    expect(c.getSnapshot()).toMatchObject({ groupsEnabled: false, notice: { kind: 'disabled' } });
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true });
+    expect(c.getSnapshot().groupsEnabled).toBe(false);
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: true });
+    expect(c.getSnapshot().groupsEnabled).toBe(true);
+    expect(socket.emissions).toEqual([]);
+  });
+
+  it('refuses when another tab owns the call', async () => {
+    tabs.claimable = false;
+    const c = build();
+    await c.join(CALL_ID);
+    expect(c.getSnapshot().notice).toEqual({ kind: 'other-tab' });
+    expect(socket.emissions).toEqual([]);
+    expect(engines).toEqual([]);
+    c.dismiss();
+    expect(c.getSnapshot().notice).toBeNull();
+  });
+
+  it('ignores a second request while one is being prepared or live', async () => {
+    const c = build();
+    await Promise.all([c.join(CALL_ID), c.join(CALL_ID)]);
+    await c.start({ roomId: 'room-1', kind: 'voice' });
+    expect(engines).toHaveLength(1);
+    expect(socket.emitted('group-call:join')).toHaveLength(1);
+    expect(socket.emitted('group-call:start')).toEqual([]);
+  });
+});
+
+describe('start and join', () => {
+  it('starts the engine before announcing a new room call', async () => {
+    const gate = deferred();
+    prepareEngine = (created) => {
+      created.startResult = () => gate.promise;
+    };
+    const c = build();
+    const pending = c.start({ roomId: 'room-1', kind: 'video' });
+    await vi.waitFor(() => expect(engine().startInputs).toHaveLength(1));
+    expect(c.getSnapshot()).toMatchObject({ phase: 'joining', origin: 'room', roomId: 'room-1', kind: 'video' });
+    expect(socket.emitted('group-call:start')).toEqual([]);
+    gate.resolve();
+    await pending;
+    const [input] = engine().startInputs;
+    expect(isCallId(input?.callId)).toBe(true);
+    expect(input).toEqual({ callId: c.getSnapshot().callId, selfId: 'alice', kind: 'video', handover: null });
+    expect(socket.emitted('group-call:start')).toEqual([{ callId: input?.callId, roomId: 'room-1', kind: 'video', device: DEVICE }]);
+    expect(wake).toEqual(['acquire']);
+    expect(tabs.held).toBe(true);
+  });
+
+  it('joins, applies the state and heartbeats with media and device', async () => {
+    const c = await joined();
+    expect(socket.emitted('group-call:join')).toEqual([{ callId: CALL_ID, device: DEVICE }]);
+    expect(c.getSnapshot().phase).toBe('joining');
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(engine().states.at(-1)).toMatchObject({ callId: CALL_ID, topology: 'sfu' });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', topology: 'sfu', degrade: 'none' });
+    expect(c.getSnapshot().participants.map((participant) => participant.userId)).toEqual(['alice', 'bob']);
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(socket.emitted('group-call:heartbeat').at(-1)).toEqual({ callId: CALL_ID, device: DEVICE, media: { muted: false, camera: true, screen: false } });
+  });
+
+  it('joins with the kind announced for that call and with voice when it is unknown', async () => {
+    const c = build();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: NOW_ISO });
+    await c.join(CALL_ID);
+    expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'video' });
+    c.leave();
+    await c.join(OTHER_CALL_ID);
+    expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'voice' });
+  });
+
+  it('ignores state answers before the call was announced', async () => {
+    const gate = deferred();
+    prepareEngine = (created) => {
+      created.startResult = () => gate.promise;
+    };
+    const c = build();
+    const pending = c.join(CALL_ID);
+    await flush();
+    socket.serverEmit('group-call:state', null);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason: 'left' });
+    pageResume();
+    expect(c.getSnapshot().phase).toBe('joining');
+    expect(engine().states).toEqual([]);
+    expect(socket.emitted('group-call:sync')).toEqual([]);
+    gate.resolve();
+    await pending;
+    expect(socket.emitted('group-call:join')).toHaveLength(1);
+  });
+
+  it('does not join without a microphone', async () => {
+    prepareEngine = (created) => {
+      created.snapshot = { ...EMPTY_MEDIA, failure: 'media-denied' };
+    };
+    const c = await joined();
+    expect(socket.emissions).toEqual([]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: null, media: { failure: 'media-denied' } });
+    expect(engine().stopped).toBe(true);
+    expect(tabs.released).toBe(true);
+  });
+
+  it('ends with a server error when the engine cannot start', async () => {
+    prepareEngine = (created) => {
+      created.startResult = () => Promise.reject(new Error('no worker'));
+    };
+    const c = await joined();
+    expect(socket.emissions).toEqual([]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error' } });
+    expect(tabs.released).toBe(true);
+  });
+
+  it('never announces a call left while the engine was starting', async () => {
+    const gate = deferred();
+    prepareEngine = (created) => {
+      created.startResult = () => gate.promise;
+    };
+    const c = build();
+    const pending = c.join(CALL_ID);
+    await flush();
+    c.leave();
+    gate.resolve();
+    await pending;
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(socket.emissions).toEqual([]);
+    expect(engine().stopped).toBe(true);
+    expect(c.getSnapshot().phase).toBe('ended');
+  });
+});
+
+describe('heartbeat', () => {
+  it('reports the relay flag only for a direct route', async () => {
+    await active();
+    engine().directRelayed = false;
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(socket.emitted('group-call:heartbeat').at(-1)).toMatchObject({ relayed: false });
+    engine().directRelayed = null;
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(socket.emitted('group-call:heartbeat').at(-1)).not.toHaveProperty('relayed');
+  });
+
+  it('skips heartbeats while the socket is down', async () => {
+    await active();
+    socket.disconnect();
+    engine().change({ muted: true });
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS * 2);
+    expect(socket.emitted('group-call:heartbeat')).toEqual([]);
+  });
+
+  it('sends an immediate heartbeat when the camera changes', async () => {
+    const c = await active();
+    await c.setCamera(false);
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
+    expect(socket.emitted('group-call:heartbeat').at(-1)).toMatchObject({ media: { camera: false } });
+    expect(c.getSnapshot().media.cameraOn).toBe(false);
+  });
+
+  it('sends one immediate heartbeat per mute or screen change, including engine driven ones', async () => {
+    const c = await active();
+    c.setMuted(true);
+    await c.setScreen(true);
+    engine().change({ screenSharing: false });
+    engine().change({ selfSpeaking: true });
+    expect(socket.emitted('group-call:heartbeat').map((beat) => beat.media)).toEqual([
+      { muted: true, camera: true, screen: false },
+      { muted: true, camera: true, screen: true },
+      { muted: true, camera: true, screen: false },
+    ]);
+  });
+
+  it('forwards movie mode and layer preferences to the engine', async () => {
+    const c = await active();
+    await c.setMovieMode(true);
+    c.setPreferredLayer('bob', 'low');
+    expect(engine().movieModes).toEqual([true]);
+    expect(engine().layers).toEqual([{ userId: 'bob', layer: 'low' }]);
+    expect(socket.emitted('group-call:heartbeat')).toEqual([]);
+  });
+});
+
+describe('relayed events', () => {
+  it('forwards keys that arrive before the state answer', async () => {
+    await joined();
+    socket.serverEmit('group-call:keys', KEYS_EPOCH_5);
+    socket.serverEmit('group-call:state', { ...STATE_SFU, epoch: 5 });
+    expect(engine().calls).toEqual(['receiveKeys', 'applyState']);
+  });
+
+  it('forwards keys of another call so they can be buffered and drops malformed ones', async () => {
+    await active();
+    socket.serverEmit('group-call:keys', { ...KEYS_EPOCH_5, callId: OTHER_CALL_ID });
+    socket.serverEmit('group-call:keys', { callId: CALL_ID, from: 'bob' });
+    expect(engine().keys).toEqual([{ ...KEYS_EPOCH_5, callId: OTHER_CALL_ID }]);
+  });
+
+  it('ignores events for other call ids', async () => {
+    await active();
+    socket.serverEmit('group-call:signal', { callId: 'other', from: 'bob', envelope: 'x' });
+    socket.serverEmit('group-call:ice-servers-result', { ...ICE_RESULT, callId: OTHER_CALL_ID });
+    socket.serverEmit('group-call:ended', { callId: OTHER_CALL_ID, reason: 'completed', endedAt: NOW_ISO });
+    expect(engine().signals).toEqual([]);
+    expect(engine().iceResults).toEqual([]);
+    expect(engine().stopped).toBe(false);
+    socket.serverEmit('group-call:signal', { callId: CALL_ID, from: 'bob', envelope: 'x' });
+    socket.serverEmit('group-call:ice-servers-result', ICE_RESULT);
+    expect(engine().signals).toEqual([{ from: 'bob', envelope: 'x' }]);
+    expect(engine().iceResults).toEqual([ICE_RESULT]);
+  });
+
+  it('relays engine emissions only while the call lasts', async () => {
+    const c = await active();
+    const { io } = engine();
+    io.emit('group-call:topology-ready', { callId: CALL_ID, topology: 'sfu' });
+    expect(socket.emitted('group-call:topology-ready')).toEqual([{ callId: CALL_ID, topology: 'sfu' }]);
+    c.leave();
+    io.emit('group-call:topology-ready', { callId: CALL_ID, topology: 'direct' });
+    expect(socket.emitted('group-call:topology-ready')).toHaveLength(1);
+    await expect(io.requestIceServers()).resolves.toBeNull();
+    expect(socket.emitted('group-call:ice-servers')).toEqual([]);
+  });
+
+  it('answers an ice server request with the result, sharing the pending one', async () => {
+    await active();
+    const first = engine().io.requestIceServers();
+    const second = engine().io.requestIceServers();
+    socket.serverEmit('group-call:ice-servers-result', ICE_RESULT);
+    await expect(first).resolves.toEqual(ICE_RESULT);
+    await expect(second).resolves.toEqual(ICE_RESULT);
+    expect(socket.emitted('group-call:ice-servers')).toEqual([{ callId: CALL_ID }]);
+  });
+
+  it('gives up on an unanswered or rate limited ice server request without ending the call', async () => {
+    await joined();
+    const unanswered = engine().io.requestIceServers();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect(unanswered).resolves.toBeNull();
+    const limited = engine().io.requestIceServers();
+    fail('group-call:ice-servers', 'call.rateLimited');
+    await expect(limited).resolves.toBeNull();
+    expect(engine().stopped).toBe(false);
+  });
+
+  it('collects participants the engine does not trust', async () => {
+    const c = await active();
+    engine().distrust('bob');
+    engine().distrust('bob');
+    expect(c.getSnapshot()).toMatchObject({ untrusted: ['bob'], notice: { kind: 'untrusted-participant' } });
+    c.dismiss();
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', untrusted: ['bob'], notice: null });
+  });
+});
+
+describe('endings', () => {
+  it('shows the quota notice when the call ends for quota and releases everything', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'quota-exhausted', endedAt: NOW_ISO });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'quota-exhausted', notice: { kind: 'quota-exhausted' }, participants: [] });
+    expect(engine().stopped).toBe(true);
+    expect(engine().listenerCount).toBe(0);
+    expect(tabs.released).toBe(true);
+    expect(wake).toEqual(['acquire', 'release']);
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS * 2);
+    expect(socket.emitted('group-call:heartbeat')).toEqual([]);
+  });
+
+  it('ends without a notice for other end reasons and goes idle on dismiss', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'alone', endedAt: NOW_ISO });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'alone', notice: null });
+    c.dismiss();
+    expect(c.getSnapshot()).toMatchObject({ phase: 'idle', callId: null, endReason: null, groupsEnabled: true, supported: true });
+  });
+
+  it.each(['removed', 'blocked', 'lease-expired', 'connection-lost'] as const)('explains being dropped: %s', async (reason) => {
+    const c = await active();
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: reason, notice: { kind: reason } });
+    expect(engine().stopped).toBe(true);
+  });
+
+  it('stays quiet when this user left', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason: 'left' });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'left', notice: null });
+  });
+
+  it('leaves at once and ignores the answer', async () => {
+    const c = await active();
+    c.leave();
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'left', notice: null });
+    expect(engine().stopped).toBe(true);
+    expect(tabs.released).toBe(true);
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason: 'left' });
+    expect(engine().stops).toBe(1);
+  });
+
+  it('is not ended by the late answer of a previous participation', async () => {
+    const c = await active();
+    c.leave();
+    await c.join(CALL_ID);
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason: 'left' });
+    expect(c.getSnapshot().phase).toBe('joining');
+  });
+
+  it('stops on transferred without emitting leave', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:transferred', { callId: CALL_ID });
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(c.getSnapshot().notice).toEqual({ kind: 'transferred' });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: null });
+    expect(engine().stopped).toBe(true);
+  });
+
+  it.each([
+    ['no state', null],
+    ['an unreadable state', { callId: CALL_ID }],
+    ['another call', { ...STATE_SFU, callId: OTHER_CALL_ID }],
+  ])('ends as connection lost when the server answers with %s', async (_label, payload) => {
+    const c = await active();
+    socket.serverEmit('group-call:state', payload);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(engine().stopped).toBe(true);
+  });
+
+  it('is not ended by a late state of a call it already left', async () => {
+    const c = await active();
+    c.leave();
+    await c.join(OTHER_CALL_ID);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'joining', callId: OTHER_CALL_ID });
+    expect(engine().states).toEqual([]);
+  });
+
+  it('leaves and detaches on dispose', async () => {
+    const c = await active();
+    c.dispose();
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
+    expect(engine().stopped).toBe(true);
+    expect(tabs.released).toBe(true);
+    expect(Array.from(socket.handlers.values()).every((handlers) => handlers.size === 0)).toBe(true);
+    await c.join(CALL_ID);
+    expect(engines).toHaveLength(1);
+  });
+
+  it('releases the tab when disposed while claiming it', async () => {
+    const c = build();
+    const pending = c.join(CALL_ID);
+    c.dispose();
+    await pending;
+    expect(tabs.held).toBe(false);
+    expect(engines).toEqual([]);
+  });
+
+  it('declines a ringing call', () => {
+    const c = build();
+    c.decline(CALL_ID);
+    expect(socket.emitted('group-call:decline')).toEqual([{ callId: CALL_ID }]);
+  });
+});
+
+describe('reconnect', () => {
+  it('syncs after a reconnect and keeps media running while offline', async () => {
+    const c = await active();
+    socket.disconnect();
+    expect(c.getSnapshot().phase).toBe('reconnecting');
+    expect(engine().stopped).toBe(false);
+    socket.reconnect();
+    expect(socket.emitted('group-call:sync').at(-1)).toEqual({ device: DEVICE });
+    expect(engine().resumes).toContain('resync');
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(c.getSnapshot().phase).toBe('active');
+  });
+
+  it.each(['user:resumed', 'user:registered'])('syncs on %s', async (event) => {
+    await active();
+    socket.serverEmit(event, {});
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }]);
+    expect(engine().resumes).toEqual(['resync']);
+  });
+
+  it('syncs when the page resumes and reconnects a dropped socket', async () => {
+    await active();
+    pageResume();
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }]);
+    socket.disconnect();
+    pageResume();
+    expect(socket.connects).toBe(1);
+    expect(socket.emitted('group-call:sync')).toHaveLength(1);
+    expect(engine().resumes).toEqual(['resync', 'resync']);
+  });
+
+  it('resumes the media when the network returns', async () => {
+    await active();
+    browserWindow.dispatchEvent(new Event('online'));
+    expect(engine().resumes).toEqual(['online']);
+    expect(socket.connects).toBe(0);
+    socket.disconnect();
+    browserWindow.dispatchEvent(new Event('online'));
+    expect(socket.connects).toBe(1);
+  });
+
+  it('does nothing on resume without a call', () => {
+    build();
+    socket.reconnect();
+    pageResume();
+    browserWindow.dispatchEvent(new Event('online'));
+    expect(socket.emissions).toEqual([]);
+  });
+});
+
+describe('socket errors', () => {
+  it('resends keys on a stale epoch error', async () => {
+    await active();
+    fail('group-call:keys', 'groupCall.staleEpoch');
+    expect(engine().resendKeysCalls).toBe(1);
+    expect(engine().stopped).toBe(false);
+  });
+
+  it.each([
+    ['groupCall.unavailable', 'unavailable'],
+    ['groupCall.full', 'full'],
+    ['groupCall.disabled', 'disabled'],
+  ])('ends a join refused with %s', async (code, kind) => {
+    const c = await joined();
+    fail('group-call:join', code);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind } });
+    expect(engine().stopped).toBe(true);
+    expect(tabs.released).toBe(true);
+  });
+
+  it.each(['group-call:start', 'group-call:join'])('reports any other refusal of %s with its code', async (event) => {
+    const c = await joined();
+    fail(event, 'call.alreadyInCall');
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error', code: 'call.alreadyInCall' } });
+  });
+
+  it('ignores errors that are not about entering the call', async () => {
+    const c = await joined();
+    fail('call:start', 'call.disabled');
+    fail('group-call:heartbeat', 'groupCall.notParticipant');
+    socket.serverEmit('group-call:state', STATE_SFU);
+    fail('group-call:join', 'groupCall.full');
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', notice: null });
+  });
+});
+
+describe('upgrade from a one to one call', () => {
+  const upgraded = { fromCallId: ONE_TO_ONE, callId: CALL_ID };
+
+  it('switches a 1:1 into the group call on upgraded', async () => {
+    const handed = handedOver();
+    handOver.mockReturnValue(handed);
+    const c = build({}, { enabled: false });
+    socket.serverEmit('group-call:upgraded', upgraded);
+    await flush();
+    expect(handOver).toHaveBeenCalledWith(ONE_TO_ONE);
+    expect(engine().startInputs.at(-1)).toEqual({ callId: CALL_ID, selfId: 'alice', kind: 'video', handover: handed });
+    expect(socket.emitted('group-call:sync').at(-1)).toEqual({ device: DEVICE });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'joining', origin: 'private', callId: CALL_ID });
+    expect(tabs.held).toBe(true);
+    socket.serverEmit('group-call:state', { ...STATE_SFU, origin: 'private', roomId: null });
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', origin: 'private', roomId: null });
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
+  });
+
+  it('ignores an upgrade of a call this device does not hold', async () => {
+    handOver.mockReturnValue(null);
+    const c = build();
+    socket.serverEmit('group-call:upgraded', upgraded);
+    await flush();
+    expect(engines).toEqual([]);
+    expect(socket.emissions).toEqual([]);
+    expect(c.getSnapshot().phase).toBe('idle');
+  });
+
+  it('takes the tab lock back after the one to one call released it', async () => {
+    const held = new Set<string>();
+    const shared = createTabOwnership({ locks: fakeLocks(held), createChannel: () => null, tabId: 'tab-1' });
+    await shared.claimCall();
+    build({
+      tabs: shared,
+      handOver: () => {
+        shared.releaseCall();
+        return handedOver();
+      },
+    });
+    socket.serverEmit('group-call:upgraded', upgraded);
+    await flush();
+    expect(held.has(CALL_OWNER_LOCK)).toBe(true);
+  });
+
+  it('leaves the upgraded call when the engine cannot start', async () => {
+    prepareEngine = (created) => {
+      created.startResult = () => Promise.reject(new Error('no worker'));
+    };
+    const c = build();
+    socket.serverEmit('group-call:upgraded', upgraded);
+    await flush();
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error' } });
+    expect(engine().stopped).toBe(true);
+  });
+});
