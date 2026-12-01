@@ -88,6 +88,15 @@ export async function authorizedFetch(auth: SessionAuth, path: string, init: Req
   return response;
 }
 
+export function postSignedJson(auth: SessionAuth, path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return authorizedFetch(auth, path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
+  });
+}
+
 async function postDeviceKey(auth: SessionAuth, record: DeviceKeyRecord): Promise<Response> {
   const url = `${env.apiUrl}${DEVICE_KEY_ENDPOINT}`;
   const body = JSON.stringify({ publicKey: record.publicKey });
