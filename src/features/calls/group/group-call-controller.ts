@@ -20,6 +20,7 @@ import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './grou
 import type { GroupSupport } from './group-support';
 
 const GROUP_ICE_SERVERS_TIMEOUT_MS = 8_000;
+const MAX_REMEMBERED_KINDS = 32;
 
 export type GroupCallPhase = 'idle' | 'joining' | 'active' | 'reconnecting' | 'ended';
 
@@ -430,6 +431,7 @@ export class GroupCallController {
     }
     this.session = null;
     this.closedCallIds.add(session.callId);
+    this.callKinds.delete(session.callId);
     session.heartbeat = cancelInterval(session.heartbeat);
     this.settleIce(session, null);
     for (const undo of session.detach.splice(0)) {
@@ -457,14 +459,25 @@ export class GroupCallController {
 
   private onIncoming(payload: GroupCallIncomingPayload): void {
     if (isCallKind(payload.kind)) {
-      this.callKinds.set(payload.callId, payload.kind);
+      this.rememberKind(payload.callId, payload.kind);
+    }
+  }
+
+  private rememberKind(callId: string, kind: CallKind): void {
+    this.callKinds.delete(callId);
+    this.callKinds.set(callId, kind);
+    for (const oldest of this.callKinds.keys()) {
+      if (this.callKinds.size <= MAX_REMEMBERED_KINDS) {
+        break;
+      }
+      this.callKinds.delete(oldest);
     }
   }
 
   private onState(payload: unknown): void {
     const state = readGroupCallState(payload);
-    if (state) {
-      this.callKinds.set(state.callId, state.kind);
+    if (state && !this.closedCallIds.has(state.callId)) {
+      this.rememberKind(state.callId, state.kind);
     }
     const session = this.announcedSession();
     if (!session || (state && state.callId !== session.callId && this.closedCallIds.has(state.callId))) {

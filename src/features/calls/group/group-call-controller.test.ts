@@ -404,6 +404,31 @@ describe('start and join', () => {
     expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'voice' });
   });
 
+  it('forgets the kind of a call once it finished and ignores late states for it', async () => {
+    const c = build();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: NOW_ISO });
+    await c.join(CALL_ID);
+    socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'completed', endedAt: NOW_ISO });
+    socket.serverEmit('group-call:state', STATE_SFU);
+
+    await c.join(CALL_ID);
+
+    expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'voice' });
+  });
+
+  it('keeps the announced kinds of only the most recent calls', async () => {
+    const c = build();
+    for (let index = 0; index < 100; index += 1) {
+      socket.serverEmit('group-call:incoming', { callId: `call-${index}`, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: NOW_ISO });
+    }
+
+    await c.join('call-0');
+    expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'voice' });
+    c.leave();
+    await c.join('call-99');
+    expect(engine().startInputs.at(-1)).toMatchObject({ kind: 'video' });
+  });
+
   it('ignores state answers before the call was announced', async () => {
     const gate = deferred();
     prepareEngine = (created) => {
