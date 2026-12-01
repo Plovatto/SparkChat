@@ -30,7 +30,7 @@ export interface PullPlan {
 export const MAX_PULLS_PER_REQUEST = 16;
 export const PULL_RETRY_MS: readonly number[] = [500, 1_000, 2_000, 4_000, 8_000];
 
-function keyOf({ userId, kind }: PullKey): string {
+export function keyOf({ userId, kind }: PullKey): string {
   return `${kind}:${userId}`;
 }
 

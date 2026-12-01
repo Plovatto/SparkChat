@@ -1,105 +1,811 @@
-import type { CallKind } from '@lib/e2ee/call-crypto';
-import type { CurrentIdentity } from '@lib/e2ee/current-identity';
-import type { SessionAuth } from '@lib/api/session-auth';
-import type { GroupCallIceServersResult, GroupCallKeyPayload } from '@lib/socket/socket-events';
-import type { SfuApi, SimulcastLayer } from '../api/sfu-api';
-import type { monitorSpeaking } from '../lib/audio-level';
-import type { HandedOverCall, PeerSessionFactoryOptions, PeerSessionLike, ResolvedPeer } from '../lib/call-controller';
-import type { QualityBars } from '../lib/call-stats';
-import type { LocalMedia } from '../lib/media-devices';
+import type { GroupCallIceServersResult, GroupCallKeyPayload, GroupDegradeWire } from '@lib/socket/socket-events';
+import type { SimulcastLayer } from '../api/sfu-api';
+import { toIceServers, type HandedOverCall, type PeerSessionLike } from '../lib/call-controller';
+import { STATS_INTERVAL_MS, type QualityBars } from '../lib/call-stats';
 import type { GroupMediaState } from '../lib/media-state';
-import type { DirectLink, DirectLinkOptions } from './direct-link';
+import type { DegradeStep, IceRefresh } from '../lib/peer-session';
 import type { FrameCrypto } from './frame-crypto';
-import type { GroupCallServerState } from './group-call-state';
-import type { SfuSession, SfuSessionOptions } from './sfu-session';
-import type { MediaRoute } from './topology-switch';
+import type { FrameCryptoEvent } from './frame-transform';
+import { otherParticipants, type GroupCallServerState } from './group-call-state';
+import { DirectRoute, type DirectPairing, type DirectRouteHooks } from './group-direct-route';
+import { createKeyExchange, pinnedPeer } from './group-key-exchange';
+import type { GroupKeyManager } from './group-keys';
+import { GroupLocalMedia, type GroupMediaFailure } from './group-local-media';
+import { DecryptWatch, LinkMeter, SpeakingMeters } from './group-media-meters';
+import type { GroupMediaEngine, GroupMediaEngineDeps, GroupMediaSnapshot, GroupMediaStartInput, GroupRemoteMedia } from './group-media-types';
+import { GroupPulls, type PullTarget } from './group-pulls';
+import { SfuRoute, type EncodingPlan } from './group-sfu-route';
+import { pullRetryDelay } from './pull-planner';
+import { cameraEncodings } from './simulcast-layers';
+import { planTopology, SFU_CUTOVER_TIMEOUT_MS, type MediaRoute, type TopologyAction, type TopologyInputs } from './topology-switch';
 
-export type GroupEngineEvent = 'group-call:signal' | 'group-call:keys' | 'group-call:topology-ready' | 'group-call:ice-servers';
+export type { DirectLinkLike } from './group-direct-route';
+export type { GroupMediaFailure } from './group-local-media';
+export type * from './group-media-types';
+export type { SfuSessionLike } from './group-sfu-route';
 
-export interface GroupEngineIo {
-  emit: (event: GroupEngineEvent, payload: object) => void;
-  requestIceServers: () => Promise<GroupCallIceServersResult | null>;
-}
+const EMPTY_SNAPSHOT: GroupMediaSnapshot = {
+  localStream: null,
+  screenStream: null,
+  muted: false,
+  cameraOn: false,
+  screenSharing: false,
+  movieMode: false,
+  route: null,
+  remotes: [],
+  quality: null,
+  unstable: false,
+  selfSpeaking: false,
+  failure: null,
+};
 
-export interface GroupRemoteMedia {
-  userId: string;
-  audio: MediaStream | null;
-  camera: MediaStream | null;
-  screen: MediaStream | null;
-  speaking: boolean;
-  decrypting: boolean;
-}
+const MAX_DEFERRED = 64;
+const MAX_EARLY_SIGNALS = 32;
+const MAX_PLAN_ROUNDS = 4;
 
-export type GroupMediaFailure = 'sfu-failed' | 'media-denied';
-
-export interface GroupMediaSnapshot {
-  localStream: MediaStream | null;
-  screenStream: MediaStream | null;
-  muted: boolean;
-  cameraOn: boolean;
-  screenSharing: boolean;
-  movieMode: boolean;
-  route: MediaRoute;
-  remotes: GroupRemoteMedia[];
-  quality: QualityBars | null;
-  unstable: boolean;
-  selfSpeaking: boolean;
-  failure: GroupMediaFailure | null;
-}
-
-export interface GroupMediaStartInput {
+interface ActiveCall {
   callId: string;
   selfId: string;
-  kind: CallKind;
+  kind: GroupMediaStartInput['kind'];
   handover: HandedOverCall | null;
+  crypto: FrameCrypto;
+  keys: GroupKeyManager;
+  detachCrypto: () => void;
+  state: GroupCallServerState | null;
+  sfu: SfuRoute | null;
+  direct: DirectRoute | null;
+  directAttempts: number;
+  route: MediaRoute;
+  readySent: 'direct' | 'sfu' | null;
+  sfuMediaFrom: Set<string>;
+  cutover: ReturnType<typeof setTimeout> | null;
+  cutoverExpired: boolean;
+  early: Map<string, string[]>;
+  ice: GroupCallIceServersResult | null;
+  untrusted: Set<string>;
 }
 
-export interface GroupMediaEngine {
-  start(input: GroupMediaStartInput): Promise<void>;
-  applyState(state: GroupCallServerState): void;
-  receiveKeys(payload: GroupCallKeyPayload): void;
-  receiveSignal(from: string, envelope: string): void;
-  receiveIceServers(result: GroupCallIceServersResult): void;
-  resendKeys(): void;
-  setMuted(muted: boolean): void;
-  setCamera(on: boolean): Promise<boolean>;
-  setScreen(on: boolean): Promise<boolean>;
-  setMovieMode(on: boolean): Promise<boolean>;
-  setPreferredLayer(userId: string, layer: SimulcastLayer): void;
-  resume(reason: 'online' | 'resync'): void;
-  mediaState(): GroupMediaState;
-  relayed(): boolean | null;
-  getSnapshot(): GroupMediaSnapshot;
-  subscribe(listener: () => void): () => void;
-  onUntrusted(listener: (userId: string) => void): () => void;
-  stop(): void;
+function directDegrade(degrade: GroupDegradeWire | undefined): DegradeStep | null {
+  return degrade === 'video-low' ? 'video-360' : null;
 }
 
-export type SfuSessionLike = Pick<
-  SfuSession,
-  'start' | 'publish' | 'replaceTrack' | 'unpublish' | 'pull' | 'closePulls' | 'setLayers' | 'setCameraEncodings' | 'openPulls' | 'restart' | 'getStats' | 'close'
->;
+function screenOwner(state: GroupCallServerState, selfId: string): string | null {
+  return otherParticipants(state, selfId).find((participant) => participant.media?.screen)?.userId ?? null;
+}
 
-export type DirectLinkLike = Pick<DirectLink, 'start' | 'receive' | 'session' | 'close'>;
+class GroupMediaRunner implements GroupMediaEngine {
+  private readonly deps: GroupMediaEngineDeps;
+  private readonly listeners = new Set<() => void>();
+  private readonly untrustedListeners = new Set<(userId: string) => void>();
+  private readonly preferred = new Map<string, SimulcastLayer>();
+  private readonly meter = new LinkMeter();
+  private readonly media: GroupLocalMedia;
+  private readonly speaking: SpeakingMeters;
+  private readonly decrypt: DecryptWatch;
+  private readonly pulls: GroupPulls;
+  private call: ActiveCall | null = null;
+  private deferred: Array<() => void> | null = null;
+  private generation = 0;
+  private failure: GroupMediaFailure | null = null;
+  private quality: QualityBars | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private planning = false;
+  private replanRequested = false;
+  private snapshot: GroupMediaSnapshot = EMPTY_SNAPSHOT;
 
-export interface GroupMediaEngineDeps {
-  io: GroupEngineIo;
-  getIdentity: () => CurrentIdentity | null;
-  getAuth: () => SessionAuth | null;
-  tabDevice: () => string;
-  resolvePeer: (userId: string) => Promise<ResolvedPeer>;
-  acquireMedia: (kind: CallKind) => Promise<LocalMedia>;
-  acquireCamera: () => Promise<MediaStreamTrack | null>;
-  acquireScreen: () => Promise<MediaStream | null>;
-  applyShareConstraints: (stream: MediaStream, movie: boolean) => Promise<void>;
-  stopMedia: (stream: MediaStream | null) => void;
-  createFrameCrypto: () => Promise<FrameCrypto>;
-  createSfuSession: (options: SfuSessionOptions) => SfuSessionLike;
-  createDirectLink: (options: DirectLinkOptions) => DirectLinkLike;
-  createPeerSession: (options: PeerSessionFactoryOptions) => PeerSessionLike;
-  createSfuApi: (callId: string) => SfuApi;
-  monitorSpeaking: typeof monitorSpeaking;
-  isMobile: () => boolean;
-  isPageHidden: () => boolean;
-  now: () => number;
+  constructor(deps: GroupMediaEngineDeps) {
+    this.deps = deps;
+    this.media = new GroupLocalMedia(deps, () => void this.setScreen(false));
+    this.speaking = new SpeakingMeters(deps.monitorSpeaking, () => this.changed());
+    this.decrypt = new DecryptWatch(() => deps.now(), () => this.changed());
+    this.pulls = new GroupPulls(() => this.pullTarget());
+  }
+
+  async start(input: GroupMediaStartInput): Promise<void> {
+    this.stop();
+    const generation = this.generation;
+    this.deferred = [];
+    let crypto: FrameCrypto;
+    try {
+      crypto = await this.deps.createFrameCrypto();
+    } catch (error) {
+      if (generation === this.generation) {
+        this.deferred = null;
+      }
+      throw error;
+    }
+    if (generation !== this.generation) {
+      crypto.dispose();
+      return;
+    }
+    const taken = await this.media.take(input.kind, input.handover);
+    if (generation !== this.generation) {
+      crypto.dispose();
+      this.media.discard(taken);
+      input.handover?.release();
+      return;
+    }
+    this.call = this.openCall(input, crypto);
+    this.media.adopt(taken);
+    this.failure = taken.failure;
+    this.speaking.watch(taken.stream);
+    this.statsTimer = setInterval(() => void this.sampleStats(), STATS_INTERVAL_MS);
+    const deferred = this.deferred ?? [];
+    this.deferred = null;
+    this.changed();
+    for (const run of deferred) {
+      run();
+    }
+  }
+
+  applyState(state: GroupCallServerState): void {
+    if (this.defer(() => this.applyState(state))) {
+      return;
+    }
+    const call = this.call;
+    if (!call || state.callId !== call.callId || (call.state && state.epoch < call.state.epoch)) {
+      return;
+    }
+    const previous = call.state;
+    call.state = state;
+    void call.keys.applyState(state).catch(() => undefined);
+    if (previous?.topology !== state.topology) {
+      call.readySent = null;
+      this.clearCutover(call);
+    }
+    this.forgetDeparted(call, state);
+    if (previous && previous.degrade !== state.degrade) {
+      void call.direct?.session()?.applyDegrade(directDegrade(state.degrade)).catch(() => undefined);
+    }
+    this.plan(call);
+    call.sfu?.applyEncodings();
+    this.pulls.refresh();
+    this.changed();
+  }
+
+  receiveKeys(payload: GroupCallKeyPayload): void {
+    if (!this.defer(() => this.receiveKeys(payload))) {
+      void this.call?.keys.receive(payload).catch(() => undefined);
+    }
+  }
+
+  receiveSignal(from: string, envelope: string): void {
+    if (this.defer(() => this.receiveSignal(from, envelope))) {
+      return;
+    }
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    if (call.direct?.peerId === from) {
+      call.direct.receive(envelope);
+      return;
+    }
+    const known = call.state ? otherParticipants(call.state, call.selfId).some(({ userId }) => userId === from) : call.early.size < MAX_DEFERRED;
+    if (known) {
+      call.early.set(from, [...(call.early.get(from) ?? []), envelope].slice(-MAX_EARLY_SIGNALS));
+    }
+  }
+
+  receiveIceServers(result: GroupCallIceServersResult): void {
+    if (this.defer(() => this.receiveIceServers(result))) {
+      return;
+    }
+    if (this.call && result.callId === this.call.callId) {
+      this.call.ice = result;
+    }
+  }
+
+  resendKeys(): void {
+    void this.call?.keys.resendCurrent().catch(() => undefined);
+  }
+
+  setMuted(muted: boolean): void {
+    this.media.setMuted(muted);
+    this.call?.direct?.session()?.setMuted(muted);
+    this.changed();
+  }
+
+  async setCamera(on: boolean): Promise<boolean> {
+    const call = this.call;
+    const stream = this.media.stream;
+    if (!call || !stream) {
+      return false;
+    }
+    if (!on) {
+      this.media.removeCamera();
+      this.changed();
+      await this.afterLocalChange(call, (session) => session.setVideoTrack(null));
+      return true;
+    }
+    if (this.media.cameraOn) {
+      return true;
+    }
+    const track = await this.media.acquireCamera();
+    if (!track || this.call !== call || this.media.stream !== stream || this.media.cameraOn) {
+      track?.stop();
+      return false;
+    }
+    this.media.addCamera(track);
+    this.changed();
+    await this.afterLocalChange(call, (session) => session.setVideoTrack(track));
+    return true;
+  }
+
+  async setScreen(on: boolean): Promise<boolean> {
+    const call = this.call;
+    if (!call) {
+      return false;
+    }
+    if (!on) {
+      if (this.media.dropScreen()) {
+        this.changed();
+        await this.afterLocalChange(call, (session) => session.setScreenTracks(null));
+      }
+      return true;
+    }
+    if (this.media.screen) {
+      return true;
+    }
+    if (this.othersShare(call)) {
+      return false;
+    }
+    const stream = await this.media.acquireScreen(this.media.movieMode && call.route === 'direct');
+    const video = stream?.getVideoTracks()[0];
+    if (!stream || !video || this.call !== call || this.media.screen || this.othersShare(call)) {
+      this.deps.stopMedia(stream);
+      return false;
+    }
+    this.media.adoptScreen(stream);
+    this.changed();
+    const shared = await this.shareScreen(call, video);
+    if (!shared && this.media.screen === stream) {
+      await this.setScreen(false);
+    }
+    return shared;
+  }
+
+  async setMovieMode(on: boolean): Promise<boolean> {
+    const call = this.call;
+    if (!call || (on && call.route !== 'direct')) {
+      return false;
+    }
+    this.media.movieMode = on;
+    this.changed();
+    await this.applyMovie(call, on);
+    return true;
+  }
+
+  setPreferredLayer(userId: string, layer: SimulcastLayer): void {
+    this.preferred.set(userId, layer);
+    this.pulls.replan();
+  }
+
+  resume(reason: 'online' | 'resync'): void {
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    this.pulls.refresh();
+    call.direct?.linkSession()?.recoverIfUnhealthy(reason);
+    if (reason === 'online' && call.sfu?.status === 'failed') {
+      call.sfu.recover(true);
+    }
+  }
+
+  mediaState(): GroupMediaState {
+    return this.media.state();
+  }
+
+  relayed(): boolean | null {
+    return this.call?.route === 'direct' ? this.meter.relayed : null;
+  }
+
+  getSnapshot(): GroupMediaSnapshot {
+    return this.snapshot;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  onUntrusted(listener: (userId: string) => void): () => void {
+    this.untrustedListeners.add(listener);
+    return () => void this.untrustedListeners.delete(listener);
+  }
+
+  stop(): void {
+    this.generation += 1;
+    this.deferred = null;
+    const call = this.call;
+    this.call = null;
+    if (this.statsTimer !== null) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    this.pulls.reset();
+    if (call) {
+      this.teardown(call);
+    }
+    this.speaking.stop();
+    this.decrypt.stop();
+    this.meter.reset();
+    this.media.reset();
+    this.failure = null;
+    this.quality = null;
+    this.preferred.clear();
+    if (this.snapshot !== EMPTY_SNAPSHOT) {
+      this.snapshot = EMPTY_SNAPSHOT;
+      this.notify();
+    }
+  }
+
+  private defer(run: () => void): boolean {
+    if (!this.deferred) {
+      return false;
+    }
+    if (this.deferred.length < MAX_DEFERRED) {
+      this.deferred.push(run);
+    }
+    return true;
+  }
+
+  private openCall(input: GroupMediaStartInput, crypto: FrameCrypto): ActiveCall {
+    const handed = input.handover?.peerSession ? input.handover : null;
+    const call: ActiveCall = {
+      callId: input.callId,
+      selfId: input.selfId,
+      kind: input.kind,
+      handover: handed ? null : input.handover,
+      crypto,
+      keys: createKeyExchange({
+        callId: input.callId,
+        selfId: input.selfId,
+        sink: crypto,
+        getIdentity: () => this.deps.getIdentity(),
+        resolvePeer: (userId) => this.deps.resolvePeer(userId),
+        send: (payload) => this.deps.io.emit('group-call:keys', payload),
+        now: () => this.deps.now(),
+        onUntrusted: (userId) => this.reportUntrusted(userId),
+      }),
+      detachCrypto: () => undefined,
+      state: null,
+      sfu: null,
+      direct: null,
+      directAttempts: 0,
+      route: null,
+      readySent: null,
+      sfuMediaFrom: new Set(),
+      cutover: null,
+      cutoverExpired: false,
+      early: new Map(),
+      ice: null,
+      untrusted: new Set(),
+    };
+    call.detachCrypto = crypto.onEvent((event) => this.onFrameEvent(call, event));
+    if (handed) {
+      call.direct = new DirectRoute(handed.peerId, this.directHooks(call), [], handed);
+    }
+    return call;
+  }
+
+  private reportUntrusted(userId: string): void {
+    const call = this.call;
+    if (!call || call.untrusted.has(userId)) {
+      return;
+    }
+    call.untrusted.add(userId);
+    for (const listener of this.untrustedListeners) {
+      listener(userId);
+    }
+  }
+
+  private forgetDeparted(call: ActiveCall, state: GroupCallServerState): void {
+    const present = new Set(state.participants.map(({ userId }) => userId));
+    for (const userId of [...call.sfuMediaFrom, ...call.early.keys()]) {
+      if (!present.has(userId)) {
+        this.decrypt.forget(userId);
+        call.sfuMediaFrom.delete(userId);
+        call.early.delete(userId);
+      }
+    }
+  }
+
+  private plan(call: ActiveCall): void {
+    if (this.call !== call || !call.state) {
+      return;
+    }
+    if (this.planning) {
+      this.replanRequested = true;
+      return;
+    }
+    this.planning = true;
+    try {
+      for (let round = 0; round < MAX_PLAN_ROUNDS; round += 1) {
+        this.replanRequested = false;
+        for (const action of planTopology(this.topologyInputs(call, call.state))) {
+          this.apply(call, action);
+        }
+        if (!this.replanRequested) {
+          break;
+        }
+      }
+    } finally {
+      this.planning = false;
+    }
+  }
+
+  private topologyInputs(call: ActiveCall, state: GroupCallServerState): TopologyInputs {
+    const others = otherParticipants(state, call.selfId);
+    return {
+      topology: state.topology,
+      others: others.map(({ userId }) => userId),
+      liveOthers: others.filter(({ live }) => live).map(({ userId }) => userId),
+      sfu: call.sfu?.status ?? 'none',
+      sfuMediaFrom: call.sfuMediaFrom,
+      direct: call.direct?.status ?? 'none',
+      directPeer: call.direct?.peerId ?? null,
+      route: call.route,
+      readySent: call.readySent,
+      cutoverExpired: call.cutoverExpired,
+    };
+  }
+
+  private apply(call: ActiveCall, action: TopologyAction): void {
+    switch (action.type) {
+      case 'open-sfu':
+        this.openSfu(call);
+        return;
+      case 'close-sfu':
+        this.closeSfu(call);
+        return;
+      case 'open-direct':
+        this.openDirect(call, action.peerId);
+        return;
+      case 'close-direct':
+        this.closeDirect(call);
+        return;
+      case 'route':
+        this.setRoute(call, action.route);
+        return;
+      case 'ready':
+        call.readySent = action.topology;
+        this.deps.io.emit('group-call:topology-ready', { callId: call.callId, topology: action.topology });
+        return;
+      case 'arm-cutover':
+        this.armCutover(call);
+    }
+  }
+
+  private armCutover(call: ActiveCall): void {
+    if (call.cutover !== null || call.cutoverExpired) {
+      return;
+    }
+    call.cutover = setTimeout(() => {
+      call.cutover = null;
+      call.cutoverExpired = true;
+      this.plan(call);
+    }, SFU_CUTOVER_TIMEOUT_MS);
+  }
+
+  private clearCutover(call: ActiveCall): void {
+    if (call.cutover !== null) {
+      clearTimeout(call.cutover);
+      call.cutover = null;
+    }
+    call.cutoverExpired = false;
+  }
+
+  private setRoute(call: ActiveCall, route: MediaRoute): void {
+    call.route = route;
+    this.meter.reset();
+    if (route !== 'direct' && this.media.movieMode) {
+      this.media.movieMode = false;
+      void this.applyMovie(call, false);
+    }
+    this.changed();
+  }
+
+  private async applyMovie(call: ActiveCall, movie: boolean): Promise<void> {
+    await Promise.all([this.media.applyMovie(movie), call.direct?.session()?.setMovieMode(movie).catch(() => undefined)]);
+  }
+
+  private onFrameEvent(call: ActiveCall, event: FrameCryptoEvent): void {
+    if (this.call !== call) {
+      return;
+    }
+    if (event.type === 'decrypt-failed') {
+      this.decrypt.failed(event.senderId);
+    } else if (!call.sfuMediaFrom.has(event.senderId)) {
+      call.sfuMediaFrom.add(event.senderId);
+      this.plan(call);
+    }
+  }
+
+  private openSfu(call: ActiveCall): void {
+    if (call.sfu) {
+      call.sfu.recover(false);
+      return;
+    }
+    if (!this.deps.getAuth()) {
+      this.setFailure('sfu-failed');
+      return;
+    }
+    const api = this.deps.createSfuApi(call.callId);
+    const route = new SfuRoute((events) => this.deps.createSfuSession({ api, crypto: call.crypto, ...events }), {
+      speaking: this.speaking,
+      localTrack: (kind) => this.media.track(kind),
+      encodings: () => this.encodingPlan(call),
+      onStatus: () => {
+        this.plan(call);
+        this.changed();
+      },
+      onOpened: () => this.pulls.replan(),
+      onRestarted: () => {
+        this.pulls.reset();
+        this.clearFailure('sfu-failed');
+        this.plan(call);
+        this.changed();
+      },
+      onFailure: () => this.setFailure('sfu-failed'),
+      onChange: () => this.changed(),
+    });
+    call.sfu = route;
+    route.start();
+  }
+
+  private closeSfu(call: ActiveCall): void {
+    const route = call.sfu;
+    if (!route) {
+      return;
+    }
+    call.sfu = null;
+    route.close();
+    call.sfuMediaFrom.clear();
+    this.clearCutover(call);
+    this.pulls.reset();
+    this.clearFailure('sfu-failed');
+    this.changed();
+  }
+
+  private encodingPlan(call: ActiveCall): EncodingPlan {
+    const count = call.state?.participants.length ?? 0;
+    const degrade = call.state?.degrade ?? 'none';
+    const uplink = this.meter.uplinkUnstable;
+    return { key: `${count}:${degrade}:${uplink}`, encodings: cameraEncodings(count, degrade, uplink) };
+  }
+
+  private pullTarget(): PullTarget {
+    const call = this.call;
+    const state = call?.state;
+    if (!call || !state || !call.sfu?.opened) {
+      return null;
+    }
+    return {
+      session: call.sfu.session,
+      context: {
+        selfId: call.selfId,
+        participants: state.participants,
+        screenOwner: screenOwner(state, call.selfId),
+        preferred: this.preferred,
+        forceLow: state.degrade === 'video-low' || (call.route === 'sfu' && this.meter.downlinkUnstable),
+      },
+    };
+  }
+
+  private directHooks(call: ActiveCall): DirectRouteHooks {
+    return {
+      speaking: this.speaking,
+      pair: (peerId) => this.pair(peerId),
+      createLink: (peerId, { identity, peer }, events) =>
+        this.deps.createDirectLink({
+          callId: call.callId,
+          selfId: call.selfId,
+          peerId,
+          kind: call.kind,
+          mobile: this.deps.isMobile(),
+          identity,
+          peer,
+          localStream: this.media.stream,
+          degrade: directDegrade(call.state?.degrade),
+          sendEnvelope: (envelope) => this.deps.io.emit('group-call:signal', { callId: call.callId, to: peerId, envelope }),
+          requestIceServers: () => this.requestIce(call),
+          createPeerSession: this.deps.createPeerSession,
+          ...events,
+        }),
+      onStatus: (route) => this.directStatus(call, route),
+      onChange: () => this.changed(),
+    };
+  }
+
+  private async pair(peerId: string): Promise<DirectPairing | null> {
+    const peer = await pinnedPeer(this.deps.resolvePeer, peerId);
+    const identity = this.deps.getIdentity();
+    if (!peer) {
+      this.reportUntrusted(peerId);
+    }
+    return peer && identity ? { identity, peer } : null;
+  }
+
+  private openDirect(call: ActiveCall, peerId: string): void {
+    const existing = call.direct;
+    if (existing?.status === 'failed' && existing.peerId === peerId) {
+      call.directAttempts += 1;
+      existing.retryAfter(pullRetryDelay(call.directAttempts), () => {
+        if (call.direct === existing) {
+          this.closeDirect(call);
+          this.plan(call);
+        }
+      });
+      return;
+    }
+    if (existing) {
+      return;
+    }
+    const route = new DirectRoute(peerId, this.directHooks(call), call.early.get(peerId));
+    call.early.delete(peerId);
+    call.direct = route;
+    route.connect();
+  }
+
+  private directStatus(call: ActiveCall, route: DirectRoute): void {
+    if (this.call !== call || call.direct !== route) {
+      return;
+    }
+    const session = route.linkSession();
+    if (route.status === 'connected' && session) {
+      call.directAttempts = 0;
+      session.setMuted(this.media.muted);
+      const screen = this.media.track('screen');
+      if (screen) {
+        void session.setScreenTracks(screen).catch(() => false);
+      }
+    }
+    this.plan(call);
+    this.changed();
+  }
+
+  private closeDirect(call: ActiveCall): void {
+    const route = call.direct;
+    if (!route) {
+      return;
+    }
+    call.direct = null;
+    route.close();
+    this.media.movieMode = false;
+    this.changed();
+  }
+
+  private async requestIce(call: ActiveCall): Promise<IceRefresh | null> {
+    const cached = call.ice;
+    const result = cached && Date.parse(cached.expiresAt) > this.deps.now() ? cached : await this.deps.io.requestIceServers().catch(() => null);
+    if (!result || this.call !== call || result.callId !== call.callId) {
+      return null;
+    }
+    call.ice = result;
+    return { iceServers: toIceServers(result), degrade: directDegrade(result.degrade) };
+  }
+
+  private othersShare(call: ActiveCall): boolean {
+    return call.state !== null && screenOwner(call.state, call.selfId) !== null;
+  }
+
+  private async shareScreen(call: ActiveCall, video: MediaStreamTrack): Promise<boolean> {
+    const sfu = call.sfu;
+    const direct = call.direct?.linkSession() ?? null;
+    const [onSfu, onDirect] = await Promise.all([
+      sfu?.opened ? sfu.sync().then(() => sfu.sends('screen', video), () => false) : true,
+      direct ? direct.setScreenTracks(video).catch(() => false) : true,
+    ]);
+    return onSfu && onDirect;
+  }
+
+  private async afterLocalChange(call: ActiveCall, toDirect: (session: PeerSessionLike) => Promise<unknown>): Promise<void> {
+    const sfu = call.sfu;
+    const direct = call.direct?.linkSession() ?? null;
+    await Promise.all([sfu?.opened ? sfu.sync().catch(() => undefined) : undefined, direct ? toDirect(direct).catch(() => undefined) : undefined]);
+  }
+
+  private async sampleStats(): Promise<void> {
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    const route = call.route;
+    const direct = route === 'direct' ? (call.direct?.session() ?? null) : null;
+    const sfu = route === 'sfu' && call.sfu?.opened ? call.sfu : null;
+    const report = await (direct ?? sfu?.session)?.getStats().catch(() => null);
+    if (!report || this.call !== call || call.route !== route) {
+      return;
+    }
+    const before = { unstable: this.meter.unstable, downlink: this.meter.downlinkUnstable };
+    const reading = this.meter.read(report, this.deps.isPageHidden(), this.deps.now());
+    if (direct && reading.unstable !== before.unstable) {
+      void direct.setNetworkUnstable(reading.unstable).catch(() => undefined);
+    }
+    sfu?.applyEncodings();
+    if (sfu && reading.downlinkUnstable !== before.downlink) {
+      this.pulls.replan();
+    }
+    if (reading.quality !== this.quality || reading.unstable !== before.unstable) {
+      this.quality = reading.quality;
+      this.changed();
+    }
+  }
+
+  private setFailure(failure: GroupMediaFailure): void {
+    if (this.failure !== failure) {
+      this.failure = failure;
+      this.changed();
+    }
+  }
+
+  private clearFailure(failure: GroupMediaFailure): void {
+    if (this.failure === failure) {
+      this.failure = null;
+    }
+  }
+
+  private teardown(call: ActiveCall): void {
+    call.sfu?.close();
+    call.sfu = null;
+    call.direct?.close();
+    call.direct = null;
+    this.clearCutover(call);
+    call.detachCrypto();
+    call.keys.reset();
+    call.crypto.dispose();
+    call.handover?.release();
+    call.handover = null;
+  }
+
+  private remotes(call: ActiveCall): GroupRemoteMedia[] {
+    if (!call.state) {
+      return [];
+    }
+    return otherParticipants(call.state, call.selfId).map(({ userId }) => {
+      const direct = call.direct;
+      if (call.route === 'direct' && direct?.peerId === userId) {
+        const audio = direct.remote;
+        const camera = audio && audio.getVideoTracks().length > 0 ? audio : null;
+        return { userId, audio, camera, screen: direct.screen, speaking: this.speaking.isSpeaking(audio), decrypting: true };
+      }
+      const streams = call.sfu?.streams(userId) ?? { audio: null, camera: null, screen: null };
+      return { userId, ...streams, speaking: this.speaking.isSpeaking(streams.audio), decrypting: this.decrypt.decrypting(userId) };
+    });
+  }
+
+  private changed(): void {
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    const { stream, screen, muted, cameraOn, movieMode } = this.media;
+    this.snapshot = {
+      localStream: stream,
+      screenStream: screen,
+      muted,
+      cameraOn,
+      screenSharing: screen !== null,
+      movieMode,
+      route: call.route,
+      remotes: this.remotes(call),
+      quality: this.quality,
+      unstable: this.meter.unstable,
+      selfSpeaking: this.speaking.isSpeaking(stream),
+      failure: this.failure,
+    };
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+export function createGroupMediaEngine(deps: GroupMediaEngineDeps): GroupMediaEngine {
+  return new GroupMediaRunner(deps);
 }

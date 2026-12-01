@@ -313,7 +313,7 @@ export function sanitizeEndReason(reason: unknown): CallEndReason {
   return typeof reason === 'string' && END_REASONS.has(reason) ? (reason as CallEndReason) : 'failed';
 }
 
-function toIceServers(result: CallIceServersResult): RTCIceServer[] {
+export function toIceServers(result: Pick<CallIceServersResult, 'iceServers'>): RTCIceServer[] {
   const servers: RTCIceServer[] = [];
   for (const entry of result.iceServers) {
     const urls = (Array.isArray(entry.urls) ? entry.urls : [entry.urls]).filter((url) => typeof url === 'string' && !PORT_53.test(url));
