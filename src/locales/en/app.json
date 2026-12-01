@@ -1204,6 +1204,7 @@
     "otherDevice": "In a call on another device",
     "otherDeviceHint": "Continue on the device you answered.",
     "otherDeviceEnd": "End call",
+    "otherDeviceMove": "Move notice (drag or use the arrow keys)",
     "transferHere": "Switch to this device",
     "keyChangedTitle": "Security key changed"
   },

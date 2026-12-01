@@ -64,6 +64,21 @@ describe('layout guards', () => {
     expect(jump).not.toMatch(/position:\s*fixed/);
   });
 
+  it('leaves the movable call notice room to travel sideways on phones outside the side safe areas', () => {
+    const source = read('src/features/calls/styles/call-notices.css');
+    const phone = source.slice(source.indexOf('@media (max-width: 599.98px)'));
+    const region = phone.match(/\.sc-call-toast-region\[data-movable='true'\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(region).toMatch(/width:\s*min\(272px,\s*calc\(100vw - 16px - env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)\)\)/);
+    expect(phone).toMatch(/\.sc-call-toast--movable \.sc-call-toast__actions\s*\{\s*flex-wrap:\s*wrap/);
+  });
+
+  it('measures the movable call notice without a bottom transition under way', () => {
+    const file = 'src/features/calls/styles/call-notices.css';
+    expect(rule(file, ".sc-call-toast-region[data-movable='true']")).toMatch(/transition:\s*none/);
+    const source = read(file);
+    expect(source.indexOf("\n.sc-call-toast-region[data-motion='glide'] {")).toBeGreaterThan(source.indexOf("\n.sc-call-toast-region[data-movable='true'] {"));
+  });
+
   it('keeps chat media out of native selection and drag on every pointer while keeping the long press menu', () => {
     const media = rule('src/features/chat/styles/chat-bubbles.css', '.chat-bubble-wrap .sc-bubble img,\n.chat-bubble-wrap .sc-bubble video');
     expect(media).toMatch(/-webkit-user-select:\s*none/);

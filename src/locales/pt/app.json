@@ -1204,6 +1204,7 @@
     "otherDevice": "Em chamada em outro aparelho",
     "otherDeviceHint": "Continue no aparelho onde atendeu.",
     "otherDeviceEnd": "Encerrar",
+    "otherDeviceMove": "Mover aviso (arraste ou use as setas do teclado)",
     "transferHere": "Trocar para este aparelho",
     "keyChangedTitle": "Chave de segurança alterada"
   },
