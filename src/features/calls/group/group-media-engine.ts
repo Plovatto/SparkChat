@@ -280,7 +280,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     }
     this.pulls.refresh();
     call.direct?.linkSession()?.recoverIfUnhealthy(reason);
-    if (reason === 'online' && call.sfu?.status === 'failed') {
+    if (call.sfu?.status === 'failed') {
       call.sfu.recover(true);
     }
   }

@@ -651,6 +651,24 @@ describe('group media engine sfu recovery', () => {
     expect(engine.getSnapshot().failure).toBe('sfu-failed');
   });
 
+  it('forces a restart on online and on resync once the backoff is used up', async () => {
+    const { sfu, engine } = await onSfu();
+    sfu().fail();
+    await flush();
+    for (const delay of [500, 1_000, 2_000, 4_000, 8_000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(sfu().restarts).toBe(6);
+
+    engine.resume('resync');
+    await flush();
+    expect(sfu().restarts).toBe(7);
+
+    engine.resume('online');
+    await flush();
+    expect(sfu().restarts).toBe(8);
+  });
+
   it('keeps media running on resync and only re-plans', async () => {
     const context = await begin();
     context.engine.applyState(sfu3);
