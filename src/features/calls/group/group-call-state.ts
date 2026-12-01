@@ -1,4 +1,5 @@
 import { isCallId, isCallKind, isId, isRecord, type CallKind } from '@lib/e2ee/call-crypto';
+import { MAX_GROUP_KEY_ENVELOPE_LENGTH } from '@lib/e2ee/group-call-crypto';
 import type {
   GroupCallEndReasonWire,
   GroupCallKeyPayload,
@@ -10,7 +11,6 @@ import type {
 import { readGroupMediaState, type GroupMediaState } from '../lib/media-state';
 
 const MAX_PARTICIPANTS = 8;
-const MAX_KEY_ENVELOPE_LENGTH = 2048;
 
 const ORIGINS: Record<GroupCallOriginWire, true> = { room: true, private: true };
 const TOPOLOGIES: Record<GroupTopologyWire, true> = { direct: true, sfu: true, 'to-direct': true };
@@ -111,7 +111,7 @@ export function readGroupKeyPayload(payload: unknown): GroupCallKeyPayload | nul
   if (!isCallId(callId) || !isEpoch(epoch) || !isId(from)) {
     return null;
   }
-  if (typeof envelope !== 'string' || envelope.length === 0 || envelope.length > MAX_KEY_ENVELOPE_LENGTH) {
+  if (typeof envelope !== 'string' || envelope.length === 0 || envelope.length > MAX_GROUP_KEY_ENVELOPE_LENGTH) {
     return null;
   }
   return { callId, epoch, from, envelope };

@@ -106,6 +106,13 @@ describe('group call keys', () => {
     expect(await openGroupKey({ ...openKeyAs(carol, envelope), sender: bob.pinned })).toBeNull();
   });
 
+  it('rejects a key envelope longer than the limit', async () => {
+    const envelope = await sealGroupKey(keyInput());
+
+    expect(await openGroupKey(openKeyAs(carol, envelope.padEnd(MAX_GROUP_KEY_ENVELOPE_LENGTH, ' ')))).not.toBeNull();
+    expect(await openGroupKey(openKeyAs(carol, envelope.padEnd(MAX_GROUP_KEY_ENVELOPE_LENGTH + 1, ' ')))).toBeNull();
+  });
+
   it('rejects a key addressed to someone else even when it can be decrypted', async () => {
     const envelope = await sealGroupKey({ ...keyInput(), to: 'dave' });
 

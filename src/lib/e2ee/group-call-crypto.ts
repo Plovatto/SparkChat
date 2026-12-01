@@ -141,6 +141,9 @@ export interface OpenGroupKeyInput extends OpenGroupInput {
 }
 
 export async function openGroupKey(input: OpenGroupKeyInput): Promise<GroupKeyContent | null> {
+  if (typeof input.envelope === 'string' && input.envelope.length > MAX_GROUP_KEY_ENVELOPE_LENGTH) {
+    return null;
+  }
   const content = await openBound<SignedGroupKey>(KEY_CONTEXT, keyFields, input);
   if (!content || content.epoch !== input.epoch) {
     return null;
