@@ -174,6 +174,17 @@ export function selectedPairRelayed(report: RTCStatsReport): boolean | null {
   return local?.candidateType === 'relay' || remote?.candidateType === 'relay';
 }
 
+export interface PairReceipt {
+  pairId: unknown;
+  bytesReceived: number;
+}
+
+export function selectedPairReceipt(report: RTCStatsReport): PairReceipt | null {
+  const pair = selectedPair(report);
+  const bytesReceived = finite(pair?.bytesReceived);
+  return pair && bytesReceived !== null ? { pairId: pair.id, bytesReceived } : null;
+}
+
 export interface RelayState {
   relayed: boolean | null;
   pending: boolean | null;
