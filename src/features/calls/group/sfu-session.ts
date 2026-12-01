@@ -511,6 +511,8 @@ export class SfuSession {
     for (const transceiver of connection.getTransceivers()) {
       if (transceiver.mid !== null && this.pulls.has(transceiver.mid)) {
         transceiver.direction = 'recvonly';
+      } else if (transceiver.sender.track === null) {
+        transceiver.direction = 'inactive';
       }
     }
     const { sdp = '' } = await connection.createAnswer();
