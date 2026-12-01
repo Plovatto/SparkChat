@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CallCryptoModule from '@lib/e2ee/call-crypto';
-import type { PinnedPeer, SignalType } from '@lib/e2ee/call-crypto';
+import type { PinnedPeer } from '@lib/e2ee/call-crypto';
 import type { CurrentIdentity } from '@lib/e2ee/current-identity';
 import { generateIdentity } from '@lib/e2ee/identity';
 import { buildSigningProof } from '@lib/e2ee/signing';
@@ -14,8 +14,6 @@ import {
   sanitizeEndReason,
   type CallControllerDeps,
   type CallSocket,
-  type PeerSessionFactoryOptions,
-  type PeerSessionLike,
   HANGUP_RETRY_MS,
   OTHER_DEVICE_RECHECK_MS,
   type ResolvedPeer,
@@ -24,6 +22,7 @@ import { onPageResume, type ResumeSource } from './page-resume';
 import { createTabOwnership } from './tab-ownership';
 import type { VoiceLeveler } from './voice-leveler';
 import { FakeSocket } from '../../../test/fake-call-socket';
+import { FakePeer } from '../../../test/fake-peer-session';
 
 const derivedKeys = vi.hoisted(() => [] as Array<{ send: Uint8Array; receive: Uint8Array }>);
 
@@ -38,99 +37,6 @@ vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => {
     },
   };
 });
-
-class FakePeer implements PeerSessionLike {
-  started = false;
-  closed = false;
-  restarts = 0;
-  received: Array<{ type: SignalType; payload: Record<string, unknown> }> = [];
-  controls: unknown[] = [];
-  muted: boolean | null = null;
-  videoTrack: unknown = undefined;
-  constructor(readonly options: PeerSessionFactoryOptions) {}
-  start(): void {
-    this.started = true;
-  }
-  receiveSignal(type: SignalType, payload: Record<string, unknown>): Promise<void> {
-    this.received.push({ type, payload });
-    return Promise.resolve();
-  }
-  restartIce(): void {
-    this.restarts += 1;
-  }
-  recoveries: string[] = [];
-  recoverIfUnhealthy(reason: string): void {
-    this.recoveries.push(reason);
-  }
-  sendControl(message: unknown): boolean {
-    this.controls.push(message);
-    return true;
-  }
-  setMuted(muted: boolean): void {
-    this.muted = muted;
-  }
-  setVideoTrack(track: MediaStreamTrack | null): Promise<void> {
-    this.videoTrack = track;
-    return Promise.resolve();
-  }
-  setAudioTrack(): Promise<void> {
-    return Promise.resolve();
-  }
-  shareable = true;
-  screenTracks: Array<{ video: unknown; audio: unknown }> = [];
-  screenResult = true;
-  unstableCalls: boolean[] = [];
-  canShareScreen(): boolean {
-    return this.shareable;
-  }
-  screenInfos: unknown[] = [];
-  setScreenTracks(video: MediaStreamTrack | null, audio: MediaStreamTrack | null = null, info: unknown = null): Promise<boolean> {
-    this.screenTracks.push({ video, audio });
-    this.screenInfos.push(info);
-    return Promise.resolve(this.screenResult);
-  }
-  movieCalls: boolean[] = [];
-  setMovieMode(movie: boolean): Promise<void> {
-    this.movieCalls.push(movie);
-    return Promise.resolve();
-  }
-  updateScreenInfo(info: unknown): boolean {
-    this.screenInfos.push(info);
-    return true;
-  }
-  setNetworkUnstable(unstable: boolean): Promise<void> {
-    this.unstableCalls.push(unstable);
-    return Promise.resolve();
-  }
-  applyDegrade(): Promise<void> {
-    return Promise.resolve();
-  }
-  loadLevels: number[] = [];
-  setLoadLevel(level: number): Promise<void> {
-    this.loadLevels.push(level);
-    return Promise.resolve();
-  }
-  keyFrameRequests = 0;
-  requestScreenKeyFrame(): boolean {
-    this.keyFrameRequests += 1;
-    return true;
-  }
-  statsReport: Map<string, Record<string, unknown>> = new Map();
-  getStats(): Promise<RTCStatsReport> {
-    return Promise.resolve(this.statsReport as unknown as RTCStatsReport);
-  }
-  iceHealthy = true;
-  isIceHealthy(): boolean {
-    return this.iceHealthy;
-  }
-  dropped = 0;
-  dropRelayCredentials(): void {
-    this.dropped += 1;
-  }
-  close(): void {
-    this.closed = true;
-  }
-}
 
 interface Party {
   userId: string;
