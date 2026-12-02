@@ -188,6 +188,7 @@ function createClient(userId: string, options: { held?: boolean } = {}): Client 
     tabDevice: engineDeps.tabDevice,
     support: () => groupCallSupport({ peerConnection: true, scriptTransform: true, worker: true, senderCodecs: () => SENDER_CODECS }),
     isOneToOneLive: () => false,
+    resolvePeer: engineDeps.resolvePeer,
     handOver: () => null,
     createEngine: (io) => createGroupMediaEngine({ ...engineDeps, io }),
     onPageResume: () => () => undefined,

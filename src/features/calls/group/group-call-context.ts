@@ -2,7 +2,7 @@ import { createContext, use } from 'react';
 import type { CallKind } from '@lib/e2ee/call-crypto';
 import type { RoomSummary } from '@lib/socket';
 import type { SimulcastLayer } from '../api/sfu-api';
-import { EMPTY_GROUP_SNAPSHOT, type GroupCallSnapshot } from './group-call-controller';
+import { EMPTY_GROUP_SNAPSHOT, type GroupCallSnapshot, type GroupInviteTarget } from './group-call-controller';
 
 export const MAX_GROUP_CALL_PARTICIPANTS = 8;
 
@@ -20,6 +20,13 @@ export interface GroupCallApi {
   toggleScreen: () => void;
   setPreferredLayer: (userId: string, layer: SimulcastLayer) => void;
   dismiss: () => void;
+  inviteTarget: GroupInviteTarget | null;
+  inviteOpen: boolean;
+  openInvite: () => void;
+  closeInvite: () => void;
+  invite: (userId: string) => void;
+  minimized: boolean;
+  setMinimized: (minimized: boolean) => void;
 }
 
 const NOOP_API: GroupCallApi = {
@@ -36,6 +43,13 @@ const NOOP_API: GroupCallApi = {
   toggleScreen: () => undefined,
   setPreferredLayer: () => undefined,
   dismiss: () => undefined,
+  inviteTarget: null,
+  inviteOpen: false,
+  openInvite: () => undefined,
+  closeInvite: () => undefined,
+  invite: () => undefined,
+  minimized: false,
+  setMinimized: () => undefined,
 };
 
 export const GroupCallContext = createContext<GroupCallApi>(NOOP_API);

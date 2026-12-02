@@ -3,7 +3,7 @@ import { getCurrentIdentity } from '@lib/e2ee';
 import type { AppSocket } from '@lib/socket';
 import { createSfuApi } from '../api/sfu-api';
 import { monitorSpeaking } from '../lib/audio-level';
-import type { CallSocket } from '../lib/call-controller';
+import type { CallSocket, HandedOverCall } from '../lib/call-controller';
 import { resolvePinnedPeer } from '../lib/call-peer';
 import { devicePrefs, getAudioProcessing } from '../lib/call-settings';
 import { acquireCameraTrack, acquireLocalMedia, acquireScreenShare, applyShareConstraints, isMobileDevice, stopStream } from '../lib/media-devices';
@@ -23,9 +23,10 @@ export interface GroupControllerHost {
   getAuth: () => SessionAuth;
   tabs: TabOwnership;
   isOneToOneLive: () => boolean;
+  handOver: (fromCallId: string) => HandedOverCall | null;
 }
 
-export function createGroupController({ socket, getAuth, tabs, isOneToOneLive }: GroupControllerHost): GroupCallController {
+export function createGroupController({ socket, getAuth, tabs, isOneToOneLive, handOver }: GroupControllerHost): GroupCallController {
   return new GroupCallController({
     socket: socket as unknown as CallSocket,
     getIdentity: getCurrentIdentity,
@@ -33,7 +34,8 @@ export function createGroupController({ socket, getAuth, tabs, isOneToOneLive }:
     tabDevice: tabDeviceToken,
     support: () => groupCallSupport(),
     isOneToOneLive,
-    handOver: () => null,
+    resolvePeer: (userId) => resolvePinnedPeer(socket, userId),
+    handOver,
     createEngine: (io) =>
       createGroupMediaEngine({
         io,

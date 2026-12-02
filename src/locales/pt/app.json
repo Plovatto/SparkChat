@@ -21,6 +21,16 @@
     "label": "Idioma"
   },
   "errors": {
+    "groupCall": {
+      "full": "Esta chamada está cheia.",
+      "inviteRefused": "Esta pessoa não pode ser convidada para a chamada.",
+      "unavailable": "Chamadas em grupo indisponíveis no momento.",
+      "peerUnsupported": "Alguém na chamada não pode entrar em uma chamada em grupo.",
+      "notAllowed": "Você não pode convidar pessoas para esta chamada.",
+      "keyChanged": "A chave de segurança deste contato mudou. Confirme a nova chave primeiro.",
+      "unverifiable": "Não foi possível verificar a chave de segurança deste contato.",
+      "error": "Não foi possível convidar esta pessoa."
+    },
     "generic": "Algo deu errado. Tente novamente.",
     "connection": "Erro ao conectar com o servidor. Tente novamente!",
     "auth": {
@@ -986,6 +996,20 @@
     "silence": "Silenciar toque",
     "hangup": "Desligar",
       "group": {
+        "return": "Voltar para a chamada",
+        "invite": {
+          "title": "Adicionar pessoas",
+          "loading": "Carregando…",
+          "empty": "Ninguém disponível para adicionar",
+          "failed": "Não foi possível convidar esta pessoa",
+          "send": "Convidar {{name}}",
+          "outcome": {
+            "ringing": "Chamando",
+            "accepted": "Entrou",
+            "declined": "Recusou",
+            "expired": "Sem resposta"
+          }
+        },
         "title": "Chamada em grupo",
         "joining": "Entrando…",
         "count_one": "{{count}} pessoa",

@@ -21,6 +21,16 @@
     "label": "Language"
   },
   "errors": {
+    "groupCall": {
+      "full": "This call is full.",
+      "inviteRefused": "This person cannot be invited to the call.",
+      "unavailable": "Group calls are not available right now.",
+      "peerUnsupported": "Someone in the call cannot join a group call.",
+      "notAllowed": "You cannot invite people to this call.",
+      "keyChanged": "This contact's security key changed. Confirm the new key first.",
+      "unverifiable": "This contact's security key could not be verified.",
+      "error": "Could not invite this person."
+    },
     "generic": "Something went wrong. Please try again.",
     "connection": "Couldn't reach the server. Please try again!",
     "auth": {
@@ -986,6 +996,20 @@
     "silence": "Silence ringtone",
     "hangup": "Hang up",
       "group": {
+        "return": "Return to the call",
+        "invite": {
+          "title": "Add people",
+          "loading": "Loading…",
+          "empty": "No one available to add",
+          "failed": "Could not invite this person",
+          "send": "Invite {{name}}",
+          "outcome": {
+            "ringing": "Ringing",
+            "accepted": "Joined",
+            "declined": "Declined",
+            "expired": "No answer"
+          }
+        },
         "title": "Group call",
         "joining": "Joining…",
         "count_one": "{{count}} person",

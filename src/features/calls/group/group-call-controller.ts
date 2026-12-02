@@ -1,9 +1,10 @@
-import { isCallKind, newCallId, type CallKind } from '@lib/e2ee/call-crypto';
+import { createInviteEnvelope, generateEphemeralKeyPair, isCallKind, newCallId, openInviteEnvelope, type CallKind } from '@lib/e2ee/call-crypto';
 import type { CurrentIdentity } from '@lib/e2ee/current-identity';
 import type {
   GroupCallEndReasonWire,
   GroupCallIceServersResult,
   GroupCallIncomingPayload,
+  GroupCallInviteOutcomeWire,
   GroupCallLeftReasonWire,
   GroupCallOriginWire,
   GroupDegradeWire,
@@ -11,7 +12,7 @@ import type {
   SocketErrorPayload,
 } from '@lib/socket/socket-events';
 import type { SimulcastLayer } from '../api/sfu-api';
-import { HEARTBEAT_INTERVAL_MS, type CallSocket, type HandedOverCall } from '../lib/call-controller';
+import { HEARTBEAT_INTERVAL_MS, type CallSocket, type HandedOverCall, type NotificationCallAction, type ResolvedPeer } from '../lib/call-controller';
 import { onPageResume } from '../lib/page-resume';
 import type { TabOwnership } from '../lib/tab-ownership';
 import { cancelInterval, cancelTimeout } from '../lib/timers';
@@ -21,6 +22,7 @@ import type { GroupSupport } from './group-support';
 
 const GROUP_ICE_SERVERS_TIMEOUT_MS = 8_000;
 const MAX_REMEMBERED_KINDS = 32;
+const PENDING_ACTION_TTL_MS = 15_000;
 
 export type GroupCallPhase = 'idle' | 'joining' | 'active' | 'reconnecting' | 'ended';
 
@@ -49,6 +51,16 @@ export interface GroupIncomingCall {
   ringExpiresAt: number;
 }
 
+export interface GroupInviteCandidates {
+  callId: string;
+  userIds: string[];
+}
+
+export interface GroupInviteTarget {
+  callId: string;
+  kind: CallKind;
+}
+
 export interface GroupCallSnapshot {
   phase: GroupCallPhase;
   callId: string | null;
@@ -62,6 +74,10 @@ export interface GroupCallSnapshot {
   notice: { kind: GroupCallNotice; code?: string } | null;
   untrusted: string[];
   incoming: GroupIncomingCall[];
+  available: boolean;
+  candidates: GroupInviteCandidates | null;
+  invites: Record<string, GroupCallInviteOutcomeWire>;
+  inviteError: string | null;
   groupsEnabled: boolean;
   supported: boolean;
   media: GroupMediaSnapshot;
@@ -74,6 +90,7 @@ export interface GroupCallControllerDeps {
   tabDevice: () => string;
   support: () => GroupSupport;
   isOneToOneLive: () => boolean;
+  resolvePeer: (userId: string) => Promise<ResolvedPeer>;
   handOver: (fromCallId: string) => HandedOverCall | null;
   createEngine: (io: GroupEngineIo) => GroupMediaEngine;
   onPageResume?: (handler: () => void) => () => void;
@@ -151,6 +168,10 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
     notice: null,
     untrusted: [],
     incoming: [],
+    available: true,
+    candidates: null,
+    invites: {},
+    inviteError: null,
     groupsEnabled,
     supported,
     media: IDLE_MEDIA,
@@ -169,7 +190,9 @@ export class GroupCallController {
   private readonly detach: Array<() => void> = [];
   private readonly callKinds = new Map<string, CallKind>();
   private readonly closedCallIds = new Set<string>();
+  private readonly endedRings = new Set<string>();
   private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingActions = new Map<string, { type: NotificationCallAction['type']; timer: ReturnType<typeof setTimeout> }>();
   private snapshot: GroupCallSnapshot;
   private session: Session | null = null;
   private preparing = false;
@@ -255,6 +278,55 @@ export class GroupCallController {
     return this.changeMedia((engine) => engine.setMovieMode(on));
   }
 
+  handleNotificationAction(action: NotificationCallAction): void {
+    if (this.snapshot.incoming.some((entry) => entry.callId === action.callId)) {
+      this.runNotificationAction(action.type, action.callId);
+      return;
+    }
+    clearTimeout(this.pendingActions.get(action.callId)?.timer);
+    const timer = setTimeout(() => this.pendingActions.delete(action.callId), PENDING_ACTION_TTL_MS);
+    this.pendingActions.set(action.callId, { type: action.type, timer });
+  }
+
+  requestCandidates(callId: string): void {
+    this.update({ candidates: null, inviteError: null });
+    this.deps.socket.emit('group-call:candidates', { callId });
+  }
+
+  clearInvites(): void {
+    this.update({ candidates: null, invites: {}, inviteError: null });
+  }
+
+  async invite(target: GroupInviteTarget, inviteeId: string): Promise<void> {
+    const identity = this.deps.getIdentity();
+    if (!identity || this.disposed) {
+      return;
+    }
+    this.update({ inviteError: null });
+    let envelope: string;
+    try {
+      const resolved = await this.deps.resolvePeer(inviteeId);
+      if ('error' in resolved) {
+        this.update({ inviteError: resolved.error === 'key-changed' ? 'groupCall.keyChanged' : 'groupCall.unverifiable' });
+        return;
+      }
+      const ek = await generateEphemeralKeyPair();
+      envelope = await createInviteEnvelope({
+        identity,
+        calleePublicKey: resolved.peer.publicKey,
+        callId: target.callId,
+        roomId: target.callId,
+        kind: target.kind,
+        calleeId: inviteeId,
+        ekA: ek.publicKey,
+      });
+    } catch {
+      this.update({ inviteError: 'groupCall.error' });
+      return;
+    }
+    this.deps.socket.emit('group-call:invite', { callId: target.callId, inviteeId, envelope, device: this.deps.tabDevice() });
+  }
+
   setPreferredLayer(userId: string, layer: SimulcastLayer): void {
     this.session?.engine.setPreferredLayer(userId, layer);
   }
@@ -264,7 +336,8 @@ export class GroupCallController {
       this.update({ notice: null });
       return;
     }
-    this.update({ ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported), incoming: this.snapshot.incoming });
+    const { incoming, available } = this.snapshot;
+    this.update({ ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported), incoming, available });
   }
 
   dispose(): void {
@@ -277,6 +350,10 @@ export class GroupCallController {
       clearTimeout(timer);
     }
     this.ringTimers.clear();
+    for (const { timer } of this.pendingActions.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingActions.clear();
     this.leave();
     for (const undo of this.detach.splice(0)) {
       undo();
@@ -295,6 +372,9 @@ export class GroupCallController {
     const handlers: Array<[string, (...args: never[]) => void]> = [
       ['call:config', (payload: { groups?: unknown }) => this.update({ groupsEnabled: payload.groups === true })],
       ['group-call:incoming', (payload: GroupCallIncomingPayload) => this.onIncoming(payload)],
+      ['group-call:availability', (payload: { available?: unknown }) => this.update({ available: payload.available !== false })],
+      ['group-call:candidates-result', (payload: { callId: string; userIds: unknown }) => this.onCandidates(payload)],
+      ['group-call:invite-update', (payload: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }) => this.onInviteUpdate(payload)],
       ['group-call:ring-ended', (payload: { callId: string }) => this.removeIncoming(payload.callId)],
       ['group-call:state', (payload: unknown) => this.onState(payload)],
       ['group-call:keys', (payload: unknown) => this.onKeys(payload)],
@@ -307,8 +387,8 @@ export class GroupCallController {
       ['error', (payload: SocketErrorPayload) => this.onSocketError(payload)],
       ['connect', () => this.resync()],
       ['disconnect', () => this.onDisconnect()],
-      ['user:resumed', () => this.resync()],
-      ['user:registered', () => this.resync()],
+      ['user:resumed', () => this.onConnect()],
+      ['user:registered', () => this.onConnect()],
     ];
     for (const [event, handler] of handlers) {
       socket.on(event, handler);
@@ -395,6 +475,7 @@ export class GroupCallController {
     this.closedCallIds.delete(callId);
     this.update({
       ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported),
+      available: this.snapshot.available,
       phase: 'joining',
       callId,
       origin,
@@ -478,19 +559,84 @@ export class GroupCallController {
     return session && (session.confirmed || session.handedOver) ? session : null;
   }
 
+  private onConnect(): void {
+    this.deps.socket.emit('group-call:availability');
+    this.resync();
+  }
+
+  private onCandidates(payload: { callId: string; userIds: unknown }): void {
+    if (!Array.isArray(payload.userIds)) {
+      return;
+    }
+    const userIds = payload.userIds.filter((id): id is string => typeof id === 'string');
+    this.update({ candidates: { callId: payload.callId, userIds } });
+  }
+
+  private onInviteUpdate({ inviteeId, outcome }: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }): void {
+    this.update({ invites: { ...this.snapshot.invites, [inviteeId]: outcome } });
+  }
+
+  private async isGenuineInvite(payload: GroupCallIncomingPayload): Promise<boolean> {
+    if (payload.origin !== 'private') {
+      return true;
+    }
+    const identity = this.deps.getIdentity();
+    if (!identity || typeof payload.envelope !== 'string' || !isCallKind(payload.kind)) {
+      return false;
+    }
+    const resolved = await this.deps.resolvePeer(payload.invitedBy);
+    if ('error' in resolved) {
+      return false;
+    }
+    const opened = await openInviteEnvelope({
+      identity,
+      caller: resolved.peer,
+      claimedCallerId: payload.invitedBy,
+      claimedRoomId: null,
+      claimedKind: payload.kind,
+      envelope: payload.envelope,
+      knownCallIds: new Set<string>(),
+    });
+    return opened !== null;
+  }
+
   private onIncoming(payload: GroupCallIncomingPayload): void {
     if (!isCallKind(payload.kind)) {
       return;
     }
     this.rememberKind(payload.callId, payload.kind);
+    void this.isGenuineInvite(payload)
+      .catch(() => false)
+      .then((genuine) => {
+        if (genuine && !this.disposed && !this.endedRings.has(payload.callId)) {
+          this.ring(payload);
+        }
+      });
+  }
+
+  private ring(payload: GroupCallIncomingPayload): void {
     const ringExpiresAt = Date.parse(payload.ringExpiresAt);
-    if (this.session || !Number.isFinite(ringExpiresAt) || ringExpiresAt <= this.deps.now()) {
+    if (!isCallKind(payload.kind) || this.session || !Number.isFinite(ringExpiresAt) || ringExpiresAt <= this.deps.now()) {
       return;
     }
     const { callId, origin, roomId, kind, invitedBy } = payload;
     const incoming = this.snapshot.incoming.filter((entry) => entry.callId !== callId);
     this.update({ incoming: [...incoming, { callId, origin, roomId, kind, invitedBy, ringExpiresAt }] });
     this.scheduleRingExpiry(callId, ringExpiresAt - this.deps.now());
+    const pending = this.pendingActions.get(callId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingActions.delete(callId);
+      this.runNotificationAction(pending.type, callId);
+    }
+  }
+
+  private runNotificationAction(type: NotificationCallAction['type'], callId: string): void {
+    if (type === 'answer') {
+      void this.join(callId);
+    } else {
+      this.decline(callId);
+    }
   }
 
   private scheduleRingExpiry(callId: string, delay: number): void {
@@ -502,6 +648,14 @@ export class GroupCallController {
   }
 
   private removeIncoming(callId: string): void {
+    this.endedRings.delete(callId);
+    this.endedRings.add(callId);
+    for (const oldest of this.endedRings) {
+      if (this.endedRings.size <= MAX_REMEMBERED_KINDS) {
+        break;
+      }
+      this.endedRings.delete(oldest);
+    }
     clearTimeout(this.ringTimers.get(callId));
     this.ringTimers.delete(callId);
     if (this.snapshot.incoming.some((entry) => entry.callId === callId)) {
@@ -645,6 +799,10 @@ export class GroupCallController {
 
   private onSocketError(payload: SocketErrorPayload): void {
     const { event } = payload;
+    if (event === 'group-call:invite') {
+      this.update({ inviteError: payload.code ?? 'groupCall.error' });
+      return;
+    }
     const session = this.session;
     if (!session || typeof event !== 'string' || !event.startsWith('group-call:')) {
       return;

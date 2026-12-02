@@ -222,6 +222,7 @@ function build(overrides: Partial<GroupCallControllerDeps> = {}, options: { enab
     tabDevice: () => DEVICE,
     support: () => ({ supported: true }),
     isOneToOneLive: () => false,
+    resolvePeer: () => Promise.resolve({ error: 'unverifiable' }),
     handOver,
     createEngine: (io) => {
       const created = new FakeEngine(io);
@@ -489,37 +490,112 @@ describe('start and join', () => {
 });
 
 describe('incoming rings', () => {
-  function ring(callId: string, afterMs: number): void {
+  async function ring(callId: string, afterMs: number): Promise<void> {
     socket.serverEmit('group-call:incoming', { callId, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + afterMs).toISOString() });
+    await flush();
   }
 
-  it('lists a ringing call and drops it when the ring ends, expires or the call ends', () => {
+  it('lists a ringing call and drops it when the ring ends, expires or the call ends', async () => {
     const c = build();
-    ring(CALL_ID, 45_000);
-    ring(OTHER_CALL_ID, 45_000);
+    await ring(CALL_ID, 45_000);
+    await ring(OTHER_CALL_ID, 45_000);
     expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID, OTHER_CALL_ID]);
     expect(c.getSnapshot().incoming[0]).toMatchObject({ roomId: 'room-1', kind: 'video', invitedBy: 'bob' });
     socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
     expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([OTHER_CALL_ID]);
     vi.advanceTimersByTime(45_001);
     expect(c.getSnapshot().incoming).toEqual([]);
-    ring(CALL_ID, 45_000);
+    await ring(CALL_ID, 45_000);
     socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'completed', endedAt: NOW_ISO });
     expect(c.getSnapshot().incoming).toEqual([]);
   });
 
   it('removes the ring when declining or joining and ignores rings that already expired', async () => {
     const c = build();
-    ring(CALL_ID, 45_000);
+    await ring(CALL_ID, 45_000);
     c.decline(CALL_ID);
     expect(c.getSnapshot().incoming).toEqual([]);
     expect(socket.emitted('group-call:decline')).toEqual([{ callId: CALL_ID }]);
-    ring(OTHER_CALL_ID, 45_000);
+    await ring(OTHER_CALL_ID, 45_000);
     await c.join(OTHER_CALL_ID);
     expect(c.getSnapshot().incoming).toEqual([]);
     c.leave();
-    ring(CALL_ID, -1);
+    await ring(CALL_ID, -1);
     expect(c.getSnapshot().incoming).toEqual([]);
+  });
+});
+
+describe('invites and availability', () => {
+  it('tracks the availability the server reports and asks for it once registered', () => {
+    const c = build();
+    expect(c.getSnapshot().available).toBe(true);
+    socket.serverEmit('group-call:availability', { available: false });
+    expect(c.getSnapshot().available).toBe(false);
+    socket.serverEmit('user:resumed');
+    expect(socket.emitted('group-call:availability')).toHaveLength(1);
+  });
+
+  it('keeps the candidates of a call and the outcome of each invite', () => {
+    const c = build();
+    c.requestCandidates(CALL_ID);
+    expect(socket.emitted('group-call:candidates')).toEqual([{ callId: CALL_ID }]);
+    socket.serverEmit('group-call:candidates-result', { callId: CALL_ID, userIds: ['carol', 7] });
+    expect(c.getSnapshot().candidates).toEqual({ callId: CALL_ID, userIds: ['carol'] });
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'carol', outcome: 'declined' });
+    expect(c.getSnapshot().invites).toEqual({ carol: 'declined' });
+    c.clearInvites();
+    expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: {} });
+  });
+
+  it('does not invite someone whose key cannot be verified and reports server refusals', async () => {
+    const c = build();
+    await c.invite({ callId: CALL_ID, kind: 'voice' }, 'carol');
+    expect(socket.emitted('group-call:invite')).toEqual([]);
+    expect(c.getSnapshot().inviteError).toBe('groupCall.unverifiable');
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'groupCall.inviteRefused' });
+    expect(c.getSnapshot().inviteError).toBe('groupCall.inviteRefused');
+  });
+
+  it('never rings for a private invite without a verifiable envelope', async () => {
+    const c = build();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'private', roomId: null, kind: 'voice', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });
+    await flush();
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
+});
+
+describe('notification actions', () => {
+  function ring(callId: string): Promise<unknown> {
+    socket.serverEmit('group-call:incoming', { callId, origin: 'room', roomId: 'room-1', kind: 'voice', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });
+    return flush();
+  }
+
+  it('answers a ringing call from the notification', async () => {
+    const c = build();
+    await ring(CALL_ID);
+    c.handleNotificationAction({ type: 'answer', callId: CALL_ID });
+    await flush();
+    expect(socket.emitted('group-call:join')).toHaveLength(1);
+  });
+
+  it('declines a ringing call from the notification', async () => {
+    const c = build();
+    await ring(CALL_ID);
+    c.handleNotificationAction({ type: 'decline', callId: CALL_ID });
+    expect(socket.emitted('group-call:decline')).toEqual([{ callId: CALL_ID }]);
+  });
+
+  it('keeps an action for a ring that is still on its way and drops it after a while', async () => {
+    const c = build();
+    c.handleNotificationAction({ type: 'answer', callId: CALL_ID });
+    await ring(CALL_ID);
+    await flush();
+    expect(socket.emitted('group-call:join')).toHaveLength(1);
+    c.leave();
+    c.handleNotificationAction({ type: 'answer', callId: OTHER_CALL_ID });
+    vi.advanceTimersByTime(16_000);
+    await ring(OTHER_CALL_ID);
+    expect(socket.emitted('group-call:join')).toHaveLength(1);
   });
 });
 
@@ -818,7 +894,8 @@ describe('reconnect', () => {
     socket.reconnect();
     pageResume();
     browserWindow.dispatchEvent(new Event('online'));
-    expect(socket.emissions).toEqual([]);
+    expect(socket.emitted('group-call:sync')).toEqual([]);
+    expect(socket.emitted('group-call:heartbeat')).toEqual([]);
   });
 });
 
