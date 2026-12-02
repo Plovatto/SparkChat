@@ -116,6 +116,7 @@ interface PendingIce {
 
 interface Session {
   callId: string;
+  kind: CallKind;
   engine: GroupMediaEngine;
   handedOver: boolean;
   announced: boolean;
@@ -462,6 +463,7 @@ export class GroupCallController {
     };
     const session: Session = {
       callId,
+      kind,
       engine: this.deps.createEngine(io),
       handedOver: entry.handover !== null,
       announced: false,
@@ -819,6 +821,14 @@ export class GroupCallController {
       }
     }
     if (!session.announced || session.confirmed) {
+      return;
+    }
+    const ongoing = event === 'group-call:start' && code === 'groupCall.roomBusy' ? payload.params?.callId : undefined;
+    if (typeof ongoing === 'string') {
+      const { kind } = session;
+      this.finish(session, { endReason: null, notice: null });
+      this.rememberKind(ongoing, kind);
+      void this.join(ongoing);
       return;
     }
     const refusal = JOIN_REFUSALS.get(code);

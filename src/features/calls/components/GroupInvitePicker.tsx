@@ -4,6 +4,7 @@ import { LuUserPlus, LuX } from 'react-icons/lu';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { translate } from '@lib/i18n/app-i18n';
 import { translateErrorPayload } from '@lib/api/api-error';
+import { trapTabFocus } from '@lib/dom/trap-tab-focus';
 import { useCall } from '../call-context';
 import { useGroupCall } from '../group';
 import '../styles/group-call.css';
@@ -15,6 +16,7 @@ export function GroupInvitePicker() {
   const group = useGroupCall();
   const call = useCall();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const { inviteOpen, closeInvite } = group;
 
   useEffect(() => {
@@ -42,7 +44,7 @@ export function GroupInvitePicker() {
   const { candidates, invites, inviteError } = group.snapshot;
   return (
     <div className="sc-group-invite-backdrop" onClick={closeInvite}>
-      <div role="dialog" aria-modal="true" aria-labelledby="sc-group-invite-title" className="sc-group-invite" onClick={(event) => event.stopPropagation()}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="sc-group-invite-title" className="sc-group-invite" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => trapTabFocus(event, dialogRef.current)}>
         <div className="sc-group-invite__head">
           <h2 id="sc-group-invite-title" className="sc-group-invite__title">
             {t('calls.group.invite.title')}
