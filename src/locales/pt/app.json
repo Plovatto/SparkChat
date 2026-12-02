@@ -1012,6 +1012,11 @@
         },
         "title": "Chamada em grupo",
         "joining": "Entrando…",
+        "route": {
+          "direct": "Conexão direta",
+          "sfu": "Via servidor",
+          "toDirect": "Voltando para conexão direta…"
+        },
         "count_one": "{{count}} pessoa",
         "count_other": "{{count}} pessoas",
         "close": "Fechar",

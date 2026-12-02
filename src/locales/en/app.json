@@ -1012,6 +1012,11 @@
         },
         "title": "Group call",
         "joining": "Joining…",
+        "route": {
+          "direct": "Direct connection",
+          "sfu": "Through server",
+          "toDirect": "Switching back to direct…"
+        },
         "count_one": "{{count}} person",
         "count_other": "{{count}} people",
         "close": "Close",
