@@ -925,6 +925,15 @@ describe('socket errors', () => {
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error', code: 'call.alreadyInCall' } });
   });
 
+  it('joins the ongoing room call when starting one is refused because the room is busy', async () => {
+    const c = build();
+    await c.start({ roomId: 'room-1', kind: 'video' });
+    socket.serverEmit('error', { event: 'group-call:start', code: 'groupCall.roomBusy', params: { callId: CALL_ID }, message: '' });
+    await vi.waitFor(() => expect(socket.emitted('group-call:join')).toEqual([{ callId: CALL_ID, device: DEVICE }]));
+    expect(engines).toHaveLength(2);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'joining', callId: CALL_ID, kind: 'video', notice: null });
+  });
+
   it('ignores errors that are not about entering the call', async () => {
     const c = await joined();
     fail('call:start', 'call.disabled');
