@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuLoaderCircle, LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuMinimize2, LuUserPlus, LuVideo, LuVideoOff } from 'react-icons/lu';
+import { LuLoaderCircle, LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuMinimize2, LuRefreshCw, LuServer, LuUserPlus, LuZap, LuVideo, LuVideoOff } from 'react-icons/lu';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
@@ -8,17 +8,18 @@ import { useCall } from '../call-context';
 import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
 import { isMounted } from '../lib/presence';
 import { supportsScreenShare } from '../lib/media-devices';
+import { useGroupGrid } from './use-group-grid';
 import { usePresence } from './use-presence';
 import '../styles/group-call.css';
 
-function StreamVideo({ stream, mirrored = false }: { stream: MediaStream; mirrored?: boolean }) {
+function StreamVideo({ stream, mirrored = false, className = 'sc-group-tile__video' }: { stream: MediaStream; mirrored?: boolean; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (ref.current && ref.current.srcObject !== stream) {
       ref.current.srcObject = stream;
     }
   }, [stream]);
-  return <video ref={ref} autoPlay playsInline muted className="sc-group-tile__video" data-mirror={mirrored || undefined} />;
+  return <video ref={ref} autoPlay playsInline muted className={className} data-mirror={mirrored || undefined} />;
 }
 
 function StreamAudio({ stream }: { stream: MediaStream }) {
@@ -45,9 +46,20 @@ interface TileProps {
 
 function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored, waiting, index }: TileProps) {
   return (
-    <div className={`sc-group-tile${speaking ? ' is-speaking' : ''}`} data-video={video !== null} data-waiting={waiting || undefined} style={{ '--tile-index': index } as CSSProperties}>
-      {video ? <StreamVideo stream={video} mirrored={mirrored} /> : <Avatar userId={userId} avatarIndex={avatar} size={96} iconSize={44} className="sc-group-tile__avatar" style={{ width: undefined, height: undefined }} />}
-      <span className="sc-call-chip sc-call-name-chip sc-group-tile__name">
+    <div className={`sc-call-person${speaking ? ' is-speaking' : ''}`} data-video={video !== null} data-dim={waiting || undefined} style={{ '--tile-index': index } as CSSProperties}>
+      <span className="sc-call-aura" aria-hidden="true">
+        <Avatar userId={userId} avatarIndex={avatar} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
+      </span>
+      <div className="sc-call-person__center">
+        {video ? (
+          <StreamVideo stream={video} mirrored={mirrored} className="sc-call-self-video" />
+        ) : (
+          <span className="sc-call-person__halo">
+            <Avatar userId={userId} avatarIndex={avatar} size={112} iconSize={52} className={`sc-call-avatar${speaking ? ' sc-call-speaking' : ''}`} style={{ width: undefined, height: undefined }} />
+          </span>
+        )}
+      </div>
+      <span className="sc-call-chip sc-call-name-chip">
         <span>{name}</span>
         {muted && <LuMicOff size={14} className="sc-call-name-chip__muted" aria-hidden="true" />}
       </span>
@@ -56,18 +68,30 @@ function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored, wai
   );
 }
 
-function columnsFor(count: number): number {
-  if (count <= 1) {
-    return 1;
-  }
-  if (count <= 4) {
-    return 2;
-  }
-  return count <= 6 ? 3 : 4;
+const ROUTE_VIEW = {
+  direct: { icon: LuZap, key: 'calls.group.route.direct' },
+  sfu: { icon: LuServer, key: 'calls.group.route.sfu' },
+  'to-direct': { icon: LuRefreshCw, key: 'calls.group.route.toDirect' },
+} as const;
+
+function RouteIndicator({ topology }: { topology: keyof typeof ROUTE_VIEW }) {
+  const { t } = useTranslation();
+  const { icon: Icon, key } = ROUTE_VIEW[topology];
+  return (
+    <span className="sc-group-top__route" data-topology={topology} role="status">
+      <Icon size={13} aria-hidden="true" />
+      {t(key)}
+    </span>
+  );
 }
+
+const GRID_GAP = 10;
 
 function endedText(snapshot: GroupCallSnapshot): string {
   const reason = snapshot.notice?.kind ?? snapshot.endReason ?? 'completed';
+  if (reason === 'left' || reason === 'completed') {
+    return translate('calls.ended.completed');
+  }
   return translate(`calls.group.ended.${reason}`);
 }
 
@@ -90,10 +114,14 @@ export function GroupCallScreen() {
     lastRef.current = live;
   }
   const snapshot = open ? live : lastRef.current;
+  const selfId = getCurrentIdentity()?.userId ?? '';
+  const gridRef = useRef<HTMLDivElement>(null);
+  const hasStage = snapshot ? snapshot.media.remotes.some((remote) => remote.screen !== null) || (snapshot.media.screenSharing && snapshot.media.screenStream !== null) : false;
+  const gridCount = snapshot ? snapshot.participants.filter((participant) => participant.userId !== selfId).length + 1 : 1;
+  const grid = useGroupGrid(gridRef, gridCount, GRID_GAP, snapshot !== null && snapshot.phase !== 'ended' && !hasStage);
   if (!isMounted(stage) || !snapshot) {
     return null;
   }
-  const selfId = getCurrentIdentity()?.userId ?? '';
   const { media } = snapshot;
   const ended = snapshot.phase === 'ended';
   const joining = snapshot.phase === 'joining';
@@ -121,20 +149,27 @@ export function GroupCallScreen() {
             <LuUserPlus size={18} aria-hidden="true" />
           </button>
         )}
-        <span className="sc-group-top__title">{title}</span>
-        <span className="sc-group-top__meta" aria-live="polite">
+        {!ended && <span className="sc-group-top__title">{title}</span>}
+        <span className={ended ? 'sc-group-top__meta sc-call-visually-hidden' : 'sc-group-top__meta'} aria-live="polite">
           {ended ? endedText(snapshot) : joining ? t('calls.group.joining') : reconnecting ? t('calls.status.reconnecting') : t('calls.group.count', { count: tileCount })}
         </span>
+        {!ended && snapshot.topology && <RouteIndicator topology={snapshot.topology} />}
       </header>
 
-      <main className="sc-group-body">
+      <main className="sc-group-body" data-ended={ended || undefined}>
         {ended ? (
           <div className="sc-call-ended">
+            <span className="sc-call-aura" aria-hidden="true">
+              <Avatar userId={selfId} avatarIndex={me?.avatar ?? 0} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
+            </span>
+            <Avatar userId={selfId} avatarIndex={me?.avatar ?? 0} size={96} iconSize={44} className="sc-call-avatar sc-call-avatar--ended" style={{ width: undefined, height: undefined }} />
             <h2 className="sc-call-name">{title}</h2>
             <p className="sc-call-ended__title">{endedText(snapshot)}</p>
-            <button type="button" className="sc-btn sc-btn--primary sc-call-action sc-call-action--primary" onClick={group.dismiss}>
-              {t('calls.group.close')}
-            </button>
+            <div className="sc-call-ended__actions">
+              <button type="button" className="sc-btn sc-btn--primary sc-call-action sc-call-action--primary" onClick={group.dismiss}>
+                {t('calls.close')}
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -144,7 +179,12 @@ export function GroupCallScreen() {
                 <span className="sc-call-chip sc-group-stage__label">{t('calls.share.peerTitle', { name: stageOwner ?? '' })}</span>
               </div>
             )}
-            <div className="sc-group-grid" data-stage={stageStream !== null || undefined} style={{ '--group-cols': stageStream ? Math.min(tileCount, 4) : columnsFor(tileCount) } as CSSProperties}>
+            <div
+              ref={gridRef}
+              className="sc-group-grid"
+              data-stage={stageStream !== null || undefined}
+              style={{ '--group-cols': Math.min(tileCount, 4), '--tile-w': `${grid.tileWidth}px`, '--tile-h': `${grid.tileHeight}px` } as CSSProperties}
+            >
               <GroupTile
                 userId={selfId}
                 name={t('calls.you')}

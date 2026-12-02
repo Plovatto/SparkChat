@@ -190,6 +190,7 @@ export class GroupCallController {
   private readonly listeners = new Set<() => void>();
   private readonly detach: Array<() => void> = [];
   private readonly callKinds = new Map<string, CallKind>();
+  private lastInvitee: string | null = null;
   private readonly closedCallIds = new Set<string>();
   private readonly endedRings = new Set<string>();
   private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -325,6 +326,8 @@ export class GroupCallController {
       this.update({ inviteError: 'groupCall.error' });
       return;
     }
+    this.lastInvitee = inviteeId;
+    this.update({ invites: { ...this.snapshot.invites, [inviteeId]: 'ringing' } });
     this.deps.socket.emit('group-call:invite', { callId: target.callId, inviteeId, envelope, device: this.deps.tabDevice() });
   }
 
@@ -802,7 +805,8 @@ export class GroupCallController {
   private onSocketError(payload: SocketErrorPayload): void {
     const { event } = payload;
     if (event === 'group-call:invite') {
-      this.update({ inviteError: payload.code ?? 'groupCall.error' });
+      const invites = Object.fromEntries(Object.entries(this.snapshot.invites).filter(([userId]) => userId !== this.lastInvitee));
+      this.update({ invites, inviteError: payload.code ?? 'groupCall.error' });
       return;
     }
     const session = this.session;
