@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuLoaderCircle, LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuVideo, LuVideoOff } from 'react-icons/lu';
+import { LuLoaderCircle, LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuMinimize2, LuUserPlus, LuVideo, LuVideoOff } from 'react-icons/lu';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
@@ -79,6 +79,13 @@ export function GroupCallScreen() {
   const { snapshot: live } = group;
   const open = live.phase !== 'idle';
   const stage = usePresence(open, 280, 180);
+  const screenRef = useRef<HTMLDivElement>(null);
+  const { minimized } = group;
+  useEffect(() => {
+    if (open && !minimized) {
+      screenRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, minimized, stage]);
   if (open) {
     lastRef.current = live;
   }
@@ -101,9 +108,19 @@ export function GroupCallScreen() {
   const title = group.roomTitle(snapshot.roomId) || t('calls.group.title');
 
   return (
-    <div className="sc-call-screen sc-group-screen" data-state={stage} role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={screenRef} tabIndex={-1} className="sc-call-screen sc-group-screen" data-state={stage} data-minimized={group.minimized || undefined} role="dialog" aria-modal="true" aria-label={title}>
       <div className="sc-call-bg" aria-hidden="true" />
       <header className="sc-group-top">
+        {!ended && (
+          <button type="button" className="sc-group-top__btn sc-group-top__btn--start" onClick={() => group.setMinimized(true)} title={t('calls.minimize')} aria-label={t('calls.minimize')}>
+            <LuMinimize2 size={18} aria-hidden="true" />
+          </button>
+        )}
+        {!ended && group.inviteTarget && (
+          <button type="button" className="sc-group-top__btn sc-group-top__btn--end" onClick={group.openInvite} title={t('calls.group.invite.title')} aria-label={t('calls.group.invite.title')}>
+            <LuUserPlus size={18} aria-hidden="true" />
+          </button>
+        )}
         <span className="sc-group-top__title">{title}</span>
         <span className="sc-group-top__meta" aria-live="polite">
           {ended ? endedText(snapshot) : joining ? t('calls.group.joining') : reconnecting ? t('calls.status.reconnecting') : t('calls.group.count', { count: tileCount })}

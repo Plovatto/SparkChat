@@ -16,6 +16,10 @@ export function GroupIncomingCall() {
   const ringing = incoming.length > 0 && !busy;
   const next = ringing ? incoming[0] : null;
   const oneToOneIdle = useRef(true);
+  const answerRef = useRef<HTMLButtonElement>(null);
+  const declineId = next?.callId ?? null;
+  const declineRef = useRef(group.decline);
+  declineRef.current = group.decline;
   oneToOneIdle.current = call.snapshot.state.phase === 'idle';
 
   useEffect(() => {
@@ -30,6 +34,21 @@ export function GroupIncomingCall() {
       stopRingtone();
     };
   }, [ringing]);
+
+  useEffect(() => {
+    if (!declineId) {
+      return;
+    }
+    answerRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        declineRef.current(declineId);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [declineId]);
 
   if (!next) {
     return null;
@@ -63,6 +82,7 @@ export function GroupIncomingCall() {
           <span>{t('calls.decline')}</span>
         </button>
         <button
+          ref={answerRef}
           type="button"
           className="sc-ring-card__btn sc-ring-card__btn--answer"
           onClick={() => {

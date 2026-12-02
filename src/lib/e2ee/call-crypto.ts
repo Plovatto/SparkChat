@@ -251,7 +251,7 @@ export interface OpenInviteInput {
   identity: CurrentIdentity;
   caller: PinnedPeer;
   claimedCallerId: string;
-  claimedRoomId: string;
+  claimedRoomId: string | null;
   claimedKind: CallKind;
   envelope: unknown;
   knownCallIds: ReadonlySet<string>;
@@ -269,7 +269,7 @@ export async function openInviteEnvelope(input: OpenInviteInput): Promise<Invite
     content.calleeId !== input.identity.userId ||
     content.callerId === input.identity.userId ||
     content.callerId !== input.claimedCallerId ||
-    content.roomId !== input.claimedRoomId ||
+    (input.claimedRoomId === null ? content.roomId !== content.callId : content.roomId !== input.claimedRoomId) ||
     content.kind !== input.claimedKind ||
     !withinSkew(content.ts, now) ||
     input.knownCallIds.has(content.callId)

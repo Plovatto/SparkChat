@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuSettings, LuVideo, LuVideoOff } from 'react-icons/lu';
+import { LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuSettings, LuUserPlus, LuVideo, LuVideoOff } from 'react-icons/lu';
 import { useMediaQuery } from '@hooks/useMediaQuery';
 import { useCall, useLocalSpeaking } from '../call-context';
+import { useGroupCall } from '../group';
 import { speakingClass } from '../lib/self-speaking';
 import { isMounted } from '../lib/presence';
 import { useDevicePrefs } from '../lib/call-settings';
@@ -26,6 +27,7 @@ const MIN_PANEL_HEIGHT_PX = 220;
 export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast = null, onPanelChange }: CallControlsProps) {
   const { t } = useTranslation();
   const call = useCall();
+  const group = useGroupCall();
   const localSpeaking = useLocalSpeaking();
   const [showDevices, setShowDevices] = useState(false);
   const panelStage = usePresence(showDevices, 220, 160);
@@ -142,6 +144,11 @@ export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast
           </button>
           {snapshot.screenSharing && <span className="sc-call-round__live" aria-hidden="true" />}
         </span>
+      )}
+      {group.inviteTarget && (
+        <button type="button" className="sc-call-round" onClick={group.openInvite} title={t('calls.group.invite.title')} aria-label={t('calls.group.invite.title')} disabled={!connected}>
+          <LuUserPlus size={21} />
+        </button>
       )}
       <span className="sc-call-anchor">
         <button

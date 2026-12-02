@@ -13,7 +13,7 @@ import { CallAudio } from './components/CallAudio';
 import { CallMiniBar } from './components/CallMiniBar';
 import { CallNotices } from './components/CallNotices';
 import { GroupCallLayer } from './components/GroupCallLayer';
-import { createGroupController, GroupCallContext, useGroupCallApi, type GroupCallController } from './group';
+import { createGroupController, groupCallSupport, GroupCallContext, useGroupCallApi, type GroupCallController } from './group';
 import { CallScreen } from './components/lazy-call-screen';
 import { IncomingCallModal } from './components/IncomingCallModal';
 import { CallController, EMPTY_CALL_SNAPSHOT, type CallSocket } from './lib/call-controller';
@@ -115,10 +115,11 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
       releaseWakeLock,
       now: () => Date.now(),
       tabDevice: () => tabDeviceToken(),
+      groupCapable: () => groupCallSupport().supported,
     });
     setController(instance);
     const groupTabs = createBrowserTabOwnership();
-    const groupInstance = createGroupController({ socket, getAuth: () => authRef.current, tabs: groupTabs, isOneToOneLive: () => oneToOneLiveRef.current });
+    const groupInstance = createGroupController({ socket, getAuth: () => authRef.current, tabs: groupTabs, isOneToOneLive: () => oneToOneLiveRef.current, handOver: (fromCallId) => instance.handOverToGroup(fromCallId) });
     setGroupController(groupInstance);
     return () => {
       instance.dispose();
@@ -140,23 +141,30 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
   const snapshot = useSyncExternalStore(controller ? controller.subscribe : noopSubscribe, controller ? controller.getSnapshot : emptySnapshot);
   const phase = snapshot.state.phase;
   oneToOneLiveRef.current = phase !== 'idle' && phase !== 'ended';
+  const oneToOneCallId = snapshot.state.callId;
+  const oneToOneKind = snapshot.state.kind;
+  const oneToOneTarget = useMemo(() => (phase === 'active' && oneToOneCallId && oneToOneKind ? { callId: oneToOneCallId, kind: oneToOneKind } : null), [phase, oneToOneCallId, oneToOneKind]);
   const leaveMinimized = useCallback(() => setMinimized(false), []);
   const roomTitle = useCallback((roomId: string | null) => {
     const room = roomsRef.current.find((candidate) => candidate.id === roomId);
     return room ? getRoomDisplayName(room, getCurrentIdentity()?.userId ?? '') : '';
   }, []);
-  const groupApi = useGroupCallApi({ controller: groupController, roomTitle, onEnter: leaveMinimized });
+  const groupApi = useGroupCallApi({ controller: groupController, roomTitle, onEnter: leaveMinimized, oneToOneTarget });
   useEffect(() => {
     if (groupApi.active && phase === 'incoming-ringing') {
       controller?.decline();
     }
   }, [groupApi.active, phase, controller]);
+  const { setMinimized: setGroupMinimized } = groupApi;
   useBackLayer(phase !== 'idle' || groupApi.active, noopBack, undefined, true);
-  const coversChat = groupApi.active || (!minimized && phase !== 'idle' && phase !== 'incoming-ringing');
+  const coversChat = (groupApi.active && !groupApi.minimized) || (!minimized && phase !== 'idle' && phase !== 'incoming-ringing');
 
   useEffect(() => {
-    onScreenCoverChange?.(coversChat, () => setMinimized(true));
-  }, [coversChat, onScreenCoverChange]);
+    onScreenCoverChange?.(coversChat, () => {
+      setMinimized(true);
+      setGroupMinimized(true);
+    });
+  }, [coversChat, onScreenCoverChange, setGroupMinimized]);
 
   useEffect(() => {
     if (phase === 'idle' || phase === 'ended') {
@@ -281,8 +289,9 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
         setMinimized(false);
       }
       controller.handleNotificationAction(action);
+      groupController?.handleNotificationAction(action);
     });
-  }, [controller, primeCallAudio]);
+  }, [controller, groupController, primeCallAudio]);
 
   const startCallInRoom = useCallback(
     (roomId: string, kind: CallKind) => {
