@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LuEyeOff, LuLoaderCircle, LuMicOff, LuMinimize2, LuPhone, LuScreenShare, LuTriangleAlert, LuUser, LuVideo, LuVolume2, LuVolumeX, LuWifiOff } from 'react-icons/lu';
 import { AVATARS } from '@features/auth/constants/avatars';
@@ -19,6 +19,7 @@ import { describeShareSurface } from '../lib/share-surface';
 import { useDuckLevel, useShareMonitorVolume } from '../lib/call-settings';
 import { shareAudioTrack, shareMonitorSupport } from '../lib/share-monitor';
 import { CallControls } from './CallControls';
+import { CallNote } from './CallNote';
 import type { BroadcastSettings } from './DevicePicker';
 import { supportsOutputSelection } from '../lib/audio-output';
 import { CallPip } from './CallPip';
@@ -62,23 +63,6 @@ function isKeyboardFocus(target: EventTarget): boolean {
   } catch {
     return false;
   }
-}
-
-interface NoteProps {
-  icon: ReactNode;
-  tone?: 'warning' | 'info';
-  children: ReactNode;
-}
-
-function Note({ icon, tone = 'warning', children }: NoteProps) {
-  return (
-    <div role="status" className="sc-call-warning" data-tone={tone}>
-      <span className="sc-call-warning__icon" aria-hidden="true">
-        {icon}
-      </span>
-      <span className="sc-call-warning__text">{children}</span>
-    </div>
-  );
 }
 
 export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScreenProps) {
@@ -485,9 +469,9 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
 
       {notes && (
         <div className="sc-call-notes">
-          {snapshot.unstable && running && <Note icon={<LuWifiOff size={16} />}>{t('calls.unstable')}</Note>}
-          {sharerPaused && <Note icon={<LuEyeOff size={16} />}>{t('calls.share.pausedSharer')}</Note>}
-          {warning && <Note icon={<LuTriangleAlert size={16} />}>{warning}</Note>}
+          {snapshot.unstable && running && <CallNote icon={<LuWifiOff size={16} />}>{t('calls.unstable')}</CallNote>}
+          {sharerPaused && <CallNote icon={<LuEyeOff size={16} />}>{t('calls.share.pausedSharer')}</CallNote>}
+          {warning && <CallNote icon={<LuTriangleAlert size={16} />}>{warning}</CallNote>}
           {isMounted(bannerStage) && (
             <div className="sc-call-share-banner" role="status" data-state={bannerStage}>
               <span className="sc-call-share-banner__icon" aria-hidden="true">

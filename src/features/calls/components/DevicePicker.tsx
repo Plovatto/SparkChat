@@ -22,8 +22,8 @@ export interface SharerSettings {
   movieMode: boolean;
   onMovieMode: (movie: boolean) => void;
   hasAudio: boolean;
-  volume: number;
-  onVolume: (volume: number) => void;
+  volume?: number;
+  onVolume?: (volume: number) => void;
   previewHidden: boolean;
   onPreviewHidden: (hidden: boolean) => void;
   monitor?: ShareMonitorSupport;
@@ -306,11 +306,11 @@ export function DevicePicker({ cameraOn, supportsOutput, selected, onAudioInput,
         </button>
       )}
       <AudioOption id="call-share-movie" label={t('calls.broadcast.movie')} description={t('calls.broadcast.movieHint')} checked={sharer.movieMode} onChange={() => sharer.onMovieMode(!sharer.movieMode)} />
-      {sharer.hasAudio ? (
-        <VolumeOption id="call-share-volume" label={t('calls.broadcast.shareVolume')} description={t('calls.broadcast.shareVolumeHint')} value={sharer.volume} onChange={sharer.onVolume} />
-      ) : (
+      {!sharer.hasAudio ? (
         <PanelNote>{t('calls.broadcast.noShareAudio')}</PanelNote>
-      )}
+      ) : sharer.onVolume ? (
+        <VolumeOption id="call-share-volume" label={t('calls.broadcast.shareVolume')} description={t('calls.broadcast.shareVolumeHint')} value={sharer.volume ?? 1} onChange={sharer.onVolume} />
+      ) : undefined}
       {sharer.monitor === 'local' && sharer.onMonitorVolume && (
         <div className="sc-call-reveal">
           <VolumeOption id="call-share-monitor" label={t('calls.broadcast.monitorVolume')} description={t('calls.broadcast.monitorVolumeHint')} value={sharer.monitorVolume ?? 1} onChange={sharer.onMonitorVolume} />
