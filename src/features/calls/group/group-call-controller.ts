@@ -78,6 +78,7 @@ export interface GroupCallSnapshot {
   candidates: GroupInviteCandidates | null;
   invites: Record<string, GroupCallInviteOutcomeWire>;
   inviteError: string | null;
+  inviteErrors: Record<string, string>;
   groupsEnabled: boolean;
   supported: boolean;
   media: GroupMediaSnapshot;
@@ -173,6 +174,7 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
     candidates: null,
     invites: {},
     inviteError: null,
+    inviteErrors: {},
     groupsEnabled,
     supported,
     media: IDLE_MEDIA,
@@ -180,6 +182,10 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
 }
 
 export const EMPTY_GROUP_SNAPSHOT: GroupCallSnapshot = idleSnapshot(false, false);
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([id]) => id !== key));
+}
 
 function mediaKey(engine: GroupMediaEngine): string {
   return JSON.stringify(engine.mediaState());
@@ -190,7 +196,7 @@ export class GroupCallController {
   private readonly listeners = new Set<() => void>();
   private readonly detach: Array<() => void> = [];
   private readonly callKinds = new Map<string, CallKind>();
-  private lastInvitee: string | null = null;
+  private pendingInvites: string[] = [];
   private readonly closedCallIds = new Set<string>();
   private readonly endedRings = new Set<string>();
   private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -280,6 +286,14 @@ export class GroupCallController {
     return this.changeMedia((engine) => engine.setMovieMode(on));
   }
 
+  switchMicrophone(): Promise<void> {
+    return this.changeMedia((engine) => engine.switchMicrophone());
+  }
+
+  switchCamera(): Promise<void> {
+    return this.changeMedia((engine) => engine.switchCamera());
+  }
+
   handleNotificationAction(action: NotificationCallAction): void {
     if (this.snapshot.incoming.some((entry) => entry.callId === action.callId)) {
       this.runNotificationAction(action.type, action.callId);
@@ -291,12 +305,13 @@ export class GroupCallController {
   }
 
   requestCandidates(callId: string): void {
-    this.update({ candidates: null, inviteError: null });
+    this.update({ candidates: null, inviteError: null, inviteErrors: {} });
     this.deps.socket.emit('group-call:candidates', { callId });
   }
 
   clearInvites(): void {
-    this.update({ candidates: null, invites: {}, inviteError: null });
+    this.pendingInvites = [];
+    this.update({ candidates: null, invites: {}, inviteError: null, inviteErrors: {} });
   }
 
   async invite(target: GroupInviteTarget, inviteeId: string): Promise<void> {
@@ -304,12 +319,12 @@ export class GroupCallController {
     if (!identity || this.disposed) {
       return;
     }
-    this.update({ inviteError: null });
+    this.update({ inviteError: null, inviteErrors: withoutKey(this.snapshot.inviteErrors, inviteeId) });
     let envelope: string;
     try {
       const resolved = await this.deps.resolvePeer(inviteeId);
       if ('error' in resolved) {
-        this.update({ inviteError: resolved.error === 'key-changed' ? 'groupCall.keyChanged' : 'groupCall.unverifiable' });
+        this.failInvite(inviteeId, resolved.error === 'key-changed' ? 'groupCall.keyChanged' : 'groupCall.unverifiable');
         return;
       }
       const ek = await generateEphemeralKeyPair();
@@ -323,10 +338,10 @@ export class GroupCallController {
         ekA: ek.publicKey,
       });
     } catch {
-      this.update({ inviteError: 'groupCall.error' });
+      this.failInvite(inviteeId, 'groupCall.error');
       return;
     }
-    this.lastInvitee = inviteeId;
+    this.pendingInvites = [...this.pendingInvites, inviteeId];
     this.update({ invites: { ...this.snapshot.invites, [inviteeId]: 'ringing' } });
     this.deps.socket.emit('group-call:invite', { callId: target.callId, inviteeId, envelope, device: this.deps.tabDevice() });
   }
@@ -578,7 +593,15 @@ export class GroupCallController {
   }
 
   private onInviteUpdate({ inviteeId, outcome }: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }): void {
+    const index = this.pendingInvites.indexOf(inviteeId);
+    if (index >= 0) {
+      this.pendingInvites = this.pendingInvites.filter((_, position) => position !== index);
+    }
     this.update({ invites: { ...this.snapshot.invites, [inviteeId]: outcome } });
+  }
+
+  private failInvite(inviteeId: string, code: string): void {
+    this.update({ inviteError: code, inviteErrors: { ...this.snapshot.inviteErrors, [inviteeId]: code } });
   }
 
   private async isGenuineInvite(payload: GroupCallIncomingPayload): Promise<boolean> {
@@ -805,8 +828,15 @@ export class GroupCallController {
   private onSocketError(payload: SocketErrorPayload): void {
     const { event } = payload;
     if (event === 'group-call:invite') {
-      const invites = Object.fromEntries(Object.entries(this.snapshot.invites).filter(([userId]) => userId !== this.lastInvitee));
-      this.update({ invites, inviteError: payload.code ?? 'groupCall.error' });
+      const [inviteeId, ...waiting] = this.pendingInvites;
+      this.pendingInvites = waiting;
+      const code = payload.code ?? 'groupCall.error';
+      if (inviteeId === undefined) {
+        this.update({ inviteError: code });
+        return;
+      }
+      this.update({ invites: withoutKey(this.snapshot.invites, inviteeId) });
+      this.failInvite(inviteeId, code);
       return;
     }
     const session = this.session;
@@ -815,7 +845,6 @@ export class GroupCallController {
     }
     const code = payload.code ?? 'groupCall.error';
     if (code === 'groupCall.staleEpoch') {
-      session.engine.resendKeys();
       return;
     }
     if (event === 'group-call:ice-servers') {
@@ -854,7 +883,7 @@ export class GroupCallController {
     }
   }
 
-  private async changeMedia(change: (engine: GroupMediaEngine) => Promise<boolean>): Promise<void> {
+  private async changeMedia(change: (engine: GroupMediaEngine) => Promise<unknown>): Promise<void> {
     const session = this.session;
     if (!session) {
       return;
@@ -881,9 +910,6 @@ export class GroupCallController {
       media: session.engine.mediaState(),
       ...(relayed === null ? {} : { relayed }),
     });
-    if (relayed === false) {
-      session.engine.dropRelayCredentials();
-    }
   }
 
   private onDisconnect(): void {

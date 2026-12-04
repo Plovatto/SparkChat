@@ -27,6 +27,7 @@ export interface SfuRouteHooks {
   onRestarted: () => void;
   onFailure: () => void;
   onChange: () => void;
+  onStale: (mid: string) => void;
 }
 
 export interface SfuStreams {
@@ -41,6 +42,14 @@ interface SfuRemote {
   stream: MediaStream;
 }
 
+export interface SfuRemoteTrackRef {
+  mid: string;
+  trackId: string;
+}
+
+export const SFU_SLOW_RESTART_MS = 15_000;
+export const SFU_RESTART_WATCHDOG_MS = 30_000;
+
 const PUBLISH_ORDER: readonly SfuTrackKind[] = ['audio', 'camera', 'screen'];
 
 export class SfuRoute {
@@ -53,8 +62,10 @@ export class SfuRoute {
   private readonly queue = createSerialQueue();
   private encodingKey: string | null = null;
   private restarting = false;
+  private restartToken = 0;
   private attempt = 0;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(create: (events: SfuSessionEvents) => SfuSessionLike, hooks: SfuRouteHooks) {
@@ -99,16 +110,34 @@ export class SfuRoute {
   }
 
   recover(urgent: boolean): void {
-    if (this.closed || this.restarting || (!urgent && (this.retry !== null || this.attempt > PULL_RETRY_MS.length))) {
+    if (this.closed || this.restarting || (!urgent && this.retry !== null)) {
       return;
     }
     this.clearRetry();
     this.restarting = true;
     this.opened = false;
+    this.restartToken += 1;
+    const token = this.restartToken;
+    const settle = (ok: boolean) => {
+      if (token !== this.restartToken || !this.restarting) {
+        return;
+      }
+      this.clearWatchdog();
+      if (ok) {
+        this.restarted();
+      } else {
+        this.restartFailed(urgent);
+      }
+    };
+    this.watchdog = setTimeout(() => settle(false), SFU_RESTART_WATCHDOG_MS);
     this.session.restart().then(
-      () => this.restarted(),
-      () => this.restartFailed(urgent),
+      () => settle(true),
+      () => settle(false),
     );
+  }
+
+  remoteTracks(): SfuRemoteTrackRef[] {
+    return [...this.remotes].flatMap(([mid, { stream }]) => stream.getTracks().map((track) => ({ mid, trackId: track.id })));
   }
 
   streams(userId: string): SfuStreams {
@@ -119,6 +148,7 @@ export class SfuRoute {
   close(): void {
     this.closed = true;
     this.clearRetry();
+    this.clearWatchdog();
     this.session.close();
     for (const remote of this.remotes.values()) {
       this.hooks.speaking.unwatch(remote.stream);
@@ -196,15 +226,23 @@ export class SfuRoute {
     if (urgent || exhausted) {
       this.hooks.onFailure();
     }
-    if (!exhausted) {
-      this.retry = setTimeout(() => {
+    this.retry = setTimeout(
+      () => {
         this.retry = null;
         if (this.status === 'failed') {
           this.recover(false);
         }
-      }, pullRetryDelay(this.attempt));
-    }
+      },
+      exhausted ? SFU_SLOW_RESTART_MS : pullRetryDelay(this.attempt),
+    );
     this.setStatus('failed');
+  }
+
+  private clearWatchdog(): void {
+    if (this.watchdog !== null) {
+      clearTimeout(this.watchdog);
+      this.watchdog = null;
+    }
   }
 
   private clearRetry(): void {
@@ -220,6 +258,15 @@ export class SfuRoute {
     }
     const stream = new MediaStream([track]);
     this.remotes.set(mid, { userId, kind, stream });
+    track.addEventListener?.(
+      'ended',
+      () => {
+        if (!this.closed && this.remotes.get(mid)?.stream === stream) {
+          this.hooks.onStale(mid);
+        }
+      },
+      { once: true },
+    );
     if (kind === 'audio') {
       this.hooks.speaking.watch(stream);
     }

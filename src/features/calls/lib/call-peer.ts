@@ -12,10 +12,12 @@ export function isPrivateRoomWith(rooms: RoomSummary[], roomId: string, selfId: 
   return ids.includes(selfId) && ids.includes(peerId) && selfId !== peerId;
 }
 
-export async function resolvePinnedPeer(socket: AppSocket, userId: string): Promise<ResolvedPeer> {
+export type PeerLookup = ResolvedPeer | { error: 'unavailable' };
+
+export async function lookupPinnedPeer(socket: AppSocket, userId: string): Promise<PeerLookup> {
   const trust = await lookupContactKey(socket, userId);
   if (!trust) {
-    return { error: 'unverifiable' };
+    return { error: 'unavailable' };
   }
   if (trust.status === 'changed') {
     return { error: 'key-changed' };
@@ -25,4 +27,12 @@ export async function resolvePinnedPeer(socket: AppSocket, userId: string): Prom
     return { error: 'unverifiable' };
   }
   return { peer: { publicKey: pin.publicKey, signingPublicKey: pin.signingPublicKey } };
+}
+
+export async function resolvePinnedPeer(socket: AppSocket, userId: string): Promise<ResolvedPeer> {
+  const resolved = await lookupPinnedPeer(socket, userId);
+  if ('peer' in resolved) {
+    return resolved;
+  }
+  return { error: resolved.error === 'unavailable' ? 'unverifiable' : resolved.error };
 }

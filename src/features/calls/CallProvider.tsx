@@ -203,12 +203,15 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
 
   const localStreamRef = useRef<MediaStream | null>(null);
   localStreamRef.current = snapshot.localStream;
-  const cameraOnRef = useRef(false);
-  cameraOnRef.current = snapshot.cameraOn;
   const mediaRunning = phase === 'active' || phase === 'reconnecting';
+  const groupPhase = groupApi.snapshot.phase;
+  const groupMedia = groupApi.snapshot.media;
+  const deviceTarget = mediaRunning ? controller : groupPhase === 'active' || groupPhase === 'reconnecting' ? groupController : null;
+  const deviceMediaRef = useRef<{ stream: MediaStream | null; cameraOn: boolean }>({ stream: null, cameraOn: false });
+  deviceMediaRef.current = mediaRunning ? { stream: snapshot.localStream, cameraOn: snapshot.cameraOn } : { stream: groupMedia.localStream, cameraOn: groupMedia.cameraOn };
 
   useEffect(() => {
-    if (!controller || !mediaRunning || !navigator.mediaDevices?.addEventListener) {
+    if (!deviceTarget || !navigator.mediaDevices?.addEventListener) {
       return;
     }
     let cancelled = false;
@@ -226,11 +229,11 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
         if (cancelled) {
           return;
         }
-        const stream = localStreamRef.current;
+        const { stream, cameraOn } = deviceMediaRef.current;
         const prefs = devicePrefs.get();
-        const verdict = deviceFallback(lists, { mic: stream?.getAudioTracks()[0] ?? null, camera: cameraOnRef.current ? (stream?.getVideoTracks()[0] ?? null) : null, prefs });
+        const verdict = deviceFallback(lists, { mic: stream?.getAudioTracks()[0] ?? null, camera: cameraOn ? (stream?.getVideoTracks()[0] ?? null) : null, prefs });
         setOutputFallback(verdict.output !== prefs.audioOutput);
-        await Promise.all([verdict.mic ? controller.switchMicrophone() : null, verdict.camera ? controller.switchCamera() : null]);
+        await Promise.all([verdict.mic ? deviceTarget.switchMicrophone() : null, verdict.camera ? deviceTarget.switchCamera() : null]);
       } finally {
         busy = false;
         if (again && !cancelled) {
@@ -257,7 +260,7 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
       }
       navigator.mediaDevices.removeEventListener?.('devicechange', schedule);
     };
-  }, [controller, mediaRunning]);
+  }, [deviceTarget]);
 
   const rememberFacing = useCallback(() => {
     const facing = localStreamRef.current?.getVideoTracks()[0]?.getSettings?.().facingMode;

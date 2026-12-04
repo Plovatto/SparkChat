@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { postSignedJson } from '@lib/api/session-auth';
-import { createSfuApi, type SfuApi } from './sfu-api';
+import { createSfuApi, SFU_REQUEST_TIMEOUT_MS, type SfuApi } from './sfu-api';
 
 vi.mock('@config/env', () => ({ env: { apiUrl: 'https://api.test' } }));
 vi.mock('@lib/i18n/app-i18n', () => ({ translate: (key: string) => key, hasTranslation: () => false }));
@@ -38,7 +38,7 @@ describe('sfu api requests', () => {
 
     await api.pull(ONE_PULL);
 
-    expect(post).toHaveBeenCalledWith(AUTH, `${BASE}/pull`, { tracks: [{ userId: 'bob', kind: 'camera', layer: 'low' }], device: DEVICE }, undefined);
+    expect(post).toHaveBeenCalledWith(AUTH, `${BASE}/pull`, { tracks: [{ userId: 'bob', kind: 'camera', layer: 'low' }], device: DEVICE }, expect.any(AbortSignal));
   });
 
   it('opens a session and sends restart only when given', async () => {
@@ -59,7 +59,7 @@ describe('sfu api requests', () => {
 
     await expect(api.publish({ sessionDescription: OFFER, tracks: [{ mid: '0', kind: 'audio' }] })).resolves.toEqual(result);
 
-    expect(post).toHaveBeenCalledWith(AUTH, `${BASE}/publish`, { sessionDescription: OFFER, tracks: [{ mid: '0', kind: 'audio' }], device: DEVICE }, undefined);
+    expect(post).toHaveBeenCalledWith(AUTH, `${BASE}/publish`, { sessionDescription: OFFER, tracks: [{ mid: '0', kind: 'audio' }], device: DEVICE }, expect.any(AbortSignal));
   });
 
   it('returns pulled tracks, including the ones without a mid', async () => {
@@ -105,6 +105,58 @@ describe('sfu api requests', () => {
     const headers = new Headers(init?.headers);
     expect(headers.get('Content-Type')).toBe('application/json');
     expect(headers.get('Authorization')).toBe('Bearer user-1:token');
+  });
+});
+
+describe('sfu api cancellation', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function hanging(post: ReturnType<typeof build>['post']): AbortSignal[] {
+    const signals: AbortSignal[] = [];
+    post.mockImplementation((_auth, _path, _body, signal) => {
+      if (signal) {
+        signals.push(signal);
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    });
+    return signals;
+  }
+
+  it('aborts the requests in flight and keeps working for the next ones', async () => {
+    const { api, post, respond } = build();
+    const signals = hanging(post);
+
+    const pending = api.openSession(true);
+    api.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[0]?.aborted).toBe(true);
+    respond(200, { sessionId: 'session-2' });
+    await expect(api.openSession()).resolves.toEqual({ sessionId: 'session-2' });
+    expect(post.mock.calls[1]?.[3]?.aborted).toBe(false);
+  });
+
+  it('gives up on a request the server never answers', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), delay);
+      return controller.signal;
+    });
+    const { api, post } = build();
+    const signals = hanging(post);
+
+    const pending = api.renegotiate({ sessionDescription: ANSWER });
+    const failed = expect(pending).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(SFU_REQUEST_TIMEOUT_MS);
+
+    await failed;
+    expect(signals[0]?.aborted).toBe(true);
   });
 });
 

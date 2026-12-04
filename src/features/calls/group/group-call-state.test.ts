@@ -71,6 +71,13 @@ describe('readGroupCallState', () => {
     expect(readGroupCallState({ ...STATE, participants: [broken] })?.participants[0]?.media).toBeNull();
   });
 
+  it('keeps the published sfu sources and drops malformed ones without rejecting the call', () => {
+    const publishing = { ...alice, sources: { audio: 'audio-a1', camera: 7, screen: '', extra: 'x' } };
+    expect(readGroupCallState({ ...STATE, participants: [publishing] })?.participants[0]?.sources).toEqual({ audio: 'audio-a1' });
+    expect(readGroupCallState({ ...STATE, participants: [{ ...alice, sources: 'audio' }] })?.participants[0]).not.toHaveProperty('sources');
+    expect(readGroupCallState(STATE)?.participants[0]).not.toHaveProperty('sources');
+  });
+
   it('rejects states the server can never send', () => {
     expect(readGroupCallState({ ...STATE, participants: people(9) })).toBeNull();
     expect(readGroupCallState({ ...STATE, topology: 'mesh' })).toBeNull();

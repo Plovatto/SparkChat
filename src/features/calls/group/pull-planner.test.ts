@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
 import type { GroupParticipant } from './group-call-state';
-import { MAX_PULLS_PER_REQUEST, PULL_RETRY_MS, planPulls, pullRetryDelay, type OpenPull, type PullInputs } from './pull-planner';
+import { MAX_PULLS_PER_REQUEST, PULL_RETRY_MS, planPulls, pullRetryDelay, retiredPulls, type OpenPull, type PullInputs } from './pull-planner';
 
 interface PersonOptions {
   camera?: boolean;
@@ -19,11 +19,11 @@ const carol = (options?: PersonOptions) => person('carol', options);
 const dave = (options?: PersonOptions) => person('dave', options);
 
 function inputs(overrides: Partial<PullInputs> = {}): PullInputs {
-  return { selfId: 'me', participants: [me, bob()], screenOwner: null, open: [], inFlight: [], preferred: new Map(), forceLow: false, ...overrides };
+  return { selfId: 'me', participants: [me, bob()], screenOwner: null, open: [], inFlight: [], preferred: new Map(), forceLow: false, graced: new Set(), stale: new Set(), ...overrides };
 }
 
-function pull(userId: string, kind: SfuTrackKind, mid: string, layer: SimulcastLayer | null = null): OpenPull {
-  return { userId, kind, mid, layer };
+function pull(userId: string, kind: SfuTrackKind, mid: string, layer: SimulcastLayer | null = null, source: string | null = null): OpenPull {
+  return { userId, kind, mid, layer, source };
 }
 
 const SEVEN_PEERS = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'];
@@ -120,6 +120,36 @@ describe('planPulls', () => {
   it('does not add a wanted pull again while it is listed in flight for closing', () => {
     const plan = planPulls(inputs({ inFlight: [{ userId: 'bob', kind: 'audio' }] }));
     expect(plan).toEqual({ add: [], close: [], layers: [] });
+  });
+
+  it('keeps the pulls of a listed peer that went not live during the grace but pulls nothing new from it', () => {
+    const plan = planPulls(inputs({
+      participants: [me, bob({ live: false, camera: true }), carol({ live: false })],
+      open: [pull('bob', 'audio', 'm1')],
+      graced: new Set(['bob', 'carol']),
+    }));
+    expect(plan).toEqual({ add: [], close: [], layers: [] });
+  });
+
+  it('replaces a stale pull with a new one for the same track', () => {
+    const plan = planPulls(inputs({ open: [pull('bob', 'audio', 'm1')], stale: new Set(['m1']) }));
+    expect(plan).toEqual({ add: [{ userId: 'bob', kind: 'audio' }], close: ['m1'], layers: [] });
+  });
+
+  it('replaces a pull when the peer published its track again and carries the source on new pulls', () => {
+    const republished = { ...bob({ camera: true }), sources: { audio: 'a2', camera: 'c1' } };
+    const plan = planPulls(inputs({ participants: [me, republished], open: [pull('bob', 'audio', 'm1', null, 'a1'), pull('bob', 'camera', 'm2', 'high', 'c1')] }));
+    expect(plan).toEqual({ add: [{ userId: 'bob', kind: 'audio', source: 'a2' }], close: ['m1'], layers: [] });
+  });
+
+  it('keeps a pull opened before the source was known', () => {
+    const plan = planPulls(inputs({ participants: [me, { ...bob(), sources: { audio: 'a1' } }], open: [pull('bob', 'audio', 'm1')] }));
+    expect(plan).toEqual({ add: [], close: [], layers: [] });
+  });
+
+  it('lists the open pulls that are no longer wanted', () => {
+    const roster = inputs({ participants: [me, bob({ camera: false }), carol({ live: false })], graced: new Set(['carol']) });
+    expect(retiredPulls(roster, [pull('bob', 'audio', 'm1'), pull('bob', 'camera', 'm2', 'high'), pull('carol', 'audio', 'm3'), pull('eve', 'audio', 'm4')])).toEqual(['m2', 'm4']);
   });
 
   it('counts a pull that is both open and in flight only once', () => {

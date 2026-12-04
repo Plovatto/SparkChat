@@ -28,10 +28,13 @@ export interface SfuApi {
   renegotiate(input: { sessionDescription: RTCSessionDescriptionInit }): Promise<void>;
   close(input: { mids: string[]; sessionDescription?: RTCSessionDescriptionInit }): Promise<SfuNegotiation>;
   setLayers(input: { tracks: { mid: string; layer: SimulcastLayer }[] }): Promise<void>;
+  abort(): void;
 }
 
 type SfuOperation = 'session' | 'publish' | 'pull' | 'renegotiate' | 'close' | 'layers';
 type Reader<T> = (data: Record<string, unknown>) => T | null;
+
+export const SFU_REQUEST_TIMEOUT_MS = 8_000;
 
 const FAILURE_KEY = 'calls.notice.server-error';
 const MAX_PUBLISH_TRACKS = 3;
@@ -46,6 +49,28 @@ function requireBatch(size: number, max: number): void {
   if (size < 1 || size > max) {
     throw sfuError('validation.invalidPayload');
   }
+}
+
+function requestSignal(session: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.any([session, AbortSignal.timeout(SFU_REQUEST_TIMEOUT_MS)]);
+  }
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, SFU_REQUEST_TIMEOUT_MS);
+  session.addEventListener('abort', abort, { once: true });
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+      session.removeEventListener('abort', abort);
+    },
+    { once: true },
+  );
+  if (session.aborted) {
+    abort();
+  }
+  return controller.signal;
 }
 
 function isTrackKind(value: unknown): value is SfuTrackKind {
@@ -108,8 +133,10 @@ export function createSfuApi({
   device: string;
   post?: typeof postSignedJson;
 }): SfuApi {
+  let session = new AbortController();
+
   async function send(operation: SfuOperation, input: object): Promise<Response> {
-    const response = await post(auth, `/api/group-calls/${callId}/sfu/${operation}`, { ...input, device }, undefined);
+    const response = await post(auth, `/api/group-calls/${callId}/sfu/${operation}`, { ...input, device }, requestSignal(session.signal));
     if (!response.ok) {
       throw toApiError(await response.json().catch(() => null), FAILURE_KEY);
     }
@@ -154,6 +181,10 @@ export function createSfuApi({
     async setLayers(input) {
       requireBatch(input.tracks.length, MAX_BATCH_TRACKS);
       return command('layers', input);
+    },
+    abort() {
+      session.abort();
+      session = new AbortController();
     },
   };
 }

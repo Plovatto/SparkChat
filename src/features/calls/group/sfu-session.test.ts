@@ -3,9 +3,9 @@ import { toApiError } from '@lib/api/api-error';
 import { FakeSfuConnection, type FakeTransceiver } from '../../../test/fake-rtc';
 import type { SfuApi, SfuTrackKind } from '../api/sfu-api';
 import { FALLBACK_STUN } from '../lib/call-controller';
-import { DISCONNECTED_RESTART_DELAY_MS, SCREEN_MAX_BITRATE } from '../lib/peer-session';
+import { SCREEN_MAX_BITRATE } from '../lib/peer-session';
 import type { FrameCrypto } from './frame-crypto';
-import { SfuSession, type SfuRemoteTrack } from './sfu-session';
+import { SFU_DISCONNECTED_GRACE_MS, SfuSession, type SfuRemoteTrack } from './sfu-session';
 import { AUDIO_SENDER_CAP, cameraEncodings } from './simulcast-layers';
 import type { LinkStatus } from './topology-switch';
 
@@ -85,6 +85,7 @@ function createApi(log: string[]) {
       return Promise.resolve({ sessionDescription: ANSWER, requiresImmediateRenegotiation: false });
     }),
     setLayers: vi.fn<SfuApi['setLayers']>(() => Promise.resolve()),
+    abort: vi.fn<SfuApi['abort']>(),
   };
 }
 
@@ -345,7 +346,7 @@ describe('sfu session pull', () => {
     expect(remoteTracks).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', track: { kind: 'audio' } }]);
     expect(api.renegotiate.mock.calls.map(([request]) => request.sessionDescription.type)).toEqual(['answer']);
     expect(result.missing).toEqual([{ userId: 'carol', kind: 'camera' }]);
-    expect(result.opened).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', layer: null }]);
+    expect(result.opened).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', layer: null, source: null }]);
     expect(result.coverageFull).toBe(false);
     expect(session.openPulls()).toEqual(result.opened);
     expect(log).toEqual(['setRemoteDescription', 'attachReceiver:bob', 'remoteTrack:bob', 'createAnswer', 'setLocalDescription', 'api.renegotiate']);
@@ -413,10 +414,28 @@ describe('sfu session pull', () => {
   });
 
   it('passes other errors on', async () => {
-    const { session, api } = await started();
+    const { session, api, statuses } = await started();
+    api.pull.mockRejectedValueOnce(apiError('groupCall.sfuFailed'));
+
+    await expect(session.pull([bobAudio])).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+    expect(statuses).toEqual(['connecting']);
+  });
+
+  it('reports failed so the session restarts when the server holds a pull it does not know', async () => {
+    const { session, api, statuses } = await started();
     api.pull.mockRejectedValueOnce(apiError('groupCall.invalidState'));
 
     await expect(session.pull([bobAudio])).rejects.toMatchObject({ code: 'groupCall.invalidState' });
+    expect(statuses.at(-1)).toBe('failed');
+  });
+
+  it('remembers the published source of each pull without sending it', async () => {
+    const { session, api } = await started();
+
+    const result = await session.pull([{ ...bobAudio, source: 'audio-b1' }]);
+
+    expect(api.pull.mock.calls[0]?.[0]).toEqual({ tracks: [bobAudio] });
+    expect(result.opened).toEqual([{ userId: 'bob', kind: 'audio', mid: '3', layer: null, source: 'audio-b1' }]);
   });
 
   it('answers sections it neither pulled nor published as inactive', async () => {
@@ -437,15 +456,29 @@ describe('sfu session pull', () => {
     ]);
   });
 
-  it('rolls a remote offer back when it cannot be answered, keeping the pull closable', async () => {
-    const { session, log, pc } = await started();
+  it('rolls a remote offer back when it cannot be answered and closes the pulls it added on the server', async () => {
+    const { session, api, log, pc, closedMids, statuses } = await started();
     vi.spyOn(pc(), 'createAnswer').mockRejectedValueOnce(new Error('no answer'));
 
     await expect(session.pull([bobAudio])).rejects.toThrow('no answer');
 
-    expect(log.at(-1)).toBe('rollback');
+    expect(log).toContain('rollback');
     expect(pc().signalingState).toBe('stable');
-    expect(session.openPulls().map((pull) => pull.mid)).toEqual(['3']);
+    expect(session.openPulls()).toEqual([]);
+    expect(closedMids).toEqual(['3']);
+    expect(api.close).toHaveBeenCalledWith({ mids: ['3'] });
+    expect(statuses).toEqual(['connecting']);
+  });
+
+  it('reports failed when the server keeps the pulls it could not answer', async () => {
+    const { session, api, pc, statuses } = await started();
+    vi.spyOn(pc(), 'createAnswer').mockRejectedValueOnce(new Error('no answer'));
+    api.close.mockRejectedValueOnce(apiError('groupCall.sfuFailed'));
+
+    await expect(session.pull([bobAudio])).rejects.toThrow('no answer');
+
+    expect(session.openPulls()).toEqual([]);
+    expect(statuses.at(-1)).toBe('failed');
   });
 
   it('serialises negotiations', async () => {
@@ -475,7 +508,7 @@ describe('sfu session close of tracks', () => {
     await session.unpublish('camera');
     await session.unpublish('camera');
 
-    expect(transceiver(0).direction).toBe('inactive');
+    expect(transceiver(0).stopped).toBe(true);
     expect(transceiver(0).sender.track).toBeNull();
     expect(closeRequests(api)).toEqual([{ mids: ['0'], type: 'offer', audioLevel: false }]);
     expect(log).toEqual(['createOffer', 'setLocalDescription', 'api.close', 'setRemoteDescription']);
@@ -599,7 +632,7 @@ describe('sfu session close of tracks', () => {
     await session.setLayers([{ mid: '9', layer: 'high' }]);
 
     expect(api.setLayers.mock.calls).toEqual([[{ tracks: [{ mid: '4', layer: 'low' }] }]]);
-    expect(session.openPulls()).toEqual([{ userId: 'carol', kind: 'camera', mid: '4', layer: 'low' }]);
+    expect(session.openPulls()).toEqual([{ userId: 'carol', kind: 'camera', mid: '4', layer: 'low', source: null }]);
   });
 });
 
@@ -627,9 +660,9 @@ describe('sfu session status', () => {
     pc().setConnectionState('connected');
 
     pc().setConnectionState('disconnected');
-    vi.advanceTimersByTime(DISCONNECTED_RESTART_DELAY_MS - 1);
+    vi.advanceTimersByTime(SFU_DISCONNECTED_GRACE_MS - 1);
     pc().setConnectionState('connected');
-    vi.advanceTimersByTime(DISCONNECTED_RESTART_DELAY_MS);
+    vi.advanceTimersByTime(SFU_DISCONNECTED_GRACE_MS);
 
     expect(statuses).toEqual(['connecting', 'connected']);
   });
@@ -639,7 +672,9 @@ describe('sfu session status', () => {
     pc().setConnectionState('connected');
 
     pc().setConnectionState('disconnected');
-    vi.advanceTimersByTime(DISCONNECTED_RESTART_DELAY_MS);
+    vi.advanceTimersByTime(SFU_DISCONNECTED_GRACE_MS - 1);
+    expect(statuses.at(-1)).toBe('connected');
+    vi.advanceTimersByTime(1);
 
     expect(statuses.at(-1)).toBe('failed');
   });
@@ -740,6 +775,25 @@ describe('sfu session restart', () => {
     expect(publishedKinds(api)).toEqual(['audio', 'camera']);
   });
 
+  it('aborts the request in flight and fails the work queued before it', async () => {
+    const { session, api, connections } = await started();
+    const pulling = deferred<PullResponse>();
+    api.pull.mockReturnValueOnce(pulling.promise);
+    api.abort.mockImplementationOnce(() => pulling.resolve(bobAudioOk));
+
+    const pull = session.pull([bobAudio]);
+    await vi.waitFor(() => expect(api.pull).toHaveBeenCalled());
+    const layers = session.setLayers([{ mid: '3', layer: 'low' }]);
+    const restart = session.restart();
+
+    await expect(layers).rejects.toMatchObject({ code: 'groupCall.sfuFailed' });
+    await pull;
+    await restart;
+    expect(api.abort).toHaveBeenCalledTimes(1);
+    expect(api.setLayers).not.toHaveBeenCalled();
+    expect(connections).toHaveLength(2);
+  });
+
   it('opens the connection when the first start failed', async () => {
     const { session, api, connections } = build();
     api.openSession.mockRejectedValueOnce(apiError('groupCall.sfuFailed'));
@@ -767,8 +821,10 @@ describe('sfu session close', () => {
     pc().setConnectionState('disconnected');
 
     session.close();
-    vi.advanceTimersByTime(DISCONNECTED_RESTART_DELAY_MS);
+    vi.advanceTimersByTime(SFU_DISCONNECTED_GRACE_MS);
     vi.useRealTimers();
+
+    expect(api.abort).toHaveBeenCalled();
 
     expect(pc().closed).toBe(true);
     expect(statuses).toEqual(['connecting']);

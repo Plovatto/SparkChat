@@ -364,11 +364,18 @@ export interface GroupCallMediaStateWire extends CallMediaStateWire {
   screen?: boolean;
 }
 
+export interface GroupCallSfuSourcesWire {
+  audio?: string;
+  camera?: string;
+  screen?: string;
+}
+
 export interface GroupCallParticipantWire {
   userId: string;
   joinedAt: string;
   live: boolean;
   media?: GroupCallMediaStateWire;
+  sources?: GroupCallSfuSourcesWire;
 }
 
 export interface GroupCallStatePayload {

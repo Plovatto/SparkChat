@@ -4,9 +4,9 @@ import type { AppSocket } from '@lib/socket';
 import { createSfuApi } from '../api/sfu-api';
 import { monitorSpeaking } from '../lib/audio-level';
 import type { CallSocket, HandedOverCall } from '../lib/call-controller';
-import { resolvePinnedPeer } from '../lib/call-peer';
+import { lookupPinnedPeer, resolvePinnedPeer } from '../lib/call-peer';
 import { devicePrefs, getAudioProcessing } from '../lib/call-settings';
-import { acquireCameraTrack, acquireLocalMedia, acquireScreenShare, applyShareConstraints, isMobileDevice, stopStream } from '../lib/media-devices';
+import { acquireCameraTrack, acquireLocalMedia, acquireMicrophoneTrack, acquireScreenShare, applyShareConstraints, isMobileDevice, stopStream } from '../lib/media-devices';
 import { PeerSession } from '../lib/peer-session';
 import type { TabOwnership } from '../lib/tab-ownership';
 import { tabDeviceToken } from '../lib/tab-device';
@@ -42,7 +42,7 @@ export function createGroupController({ socket, getAuth, tabs, isOneToOneLive, h
         getIdentity: getCurrentIdentity,
         getAuth,
         tabDevice: tabDeviceToken,
-        resolvePeer: (userId) => resolvePinnedPeer(socket, userId),
+        resolvePeer: (userId) => lookupPinnedPeer(socket, userId),
         createFrameCrypto: () => createFrameCrypto(),
         createSfuSession: (options) => new SfuSession(options),
         createDirectLink: (options) => new DirectLink(options),
@@ -60,6 +60,7 @@ export function createGroupController({ socket, getAuth, tabs, isOneToOneLive, h
           const prefs = devicePrefs.get();
           return acquireCameraTrack({ videoInputId: prefs.videoInput || undefined, facing: prefs.facing });
         },
+        acquireMicrophone: () => acquireMicrophoneTrack({ audioInputId: devicePrefs.get().audioInput || undefined, audioProcessing: getAudioProcessing() }),
         acquireScreen: () => acquireScreenShare(),
         applyShareConstraints,
         stopMedia: stopStream,

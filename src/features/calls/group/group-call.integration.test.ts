@@ -156,6 +156,7 @@ function createClient(userId: string, options: { held?: boolean } = {}): Client 
       return Promise.resolve({ stream: fakeStream(fakeTrack('audio'), ...(kind === 'video' ? [fakeTrack('video')] : [])), cameraFailed: false });
     },
     acquireCamera: () => Promise.resolve(fakeTrack('video')),
+    acquireMicrophone: () => Promise.resolve(fakeTrack('audio')),
     acquireScreen: () => Promise.resolve(fakeStream(fakeTrack('video'))),
     applyShareConstraints: () => Promise.resolve(),
     stopMedia: (stream: MediaStream | null) => stream?.getTracks().forEach((track) => track.stop()),
@@ -416,7 +417,7 @@ describe('group call direct route end to end', () => {
     expect([alice, bob].map((client) => snapshot(client).phase)).toEqual(['active', 'active']);
   });
 
-  it('has the direct peer give up its relay credentials when the heartbeat reports a direct route', async () => {
+  it('reports a direct route in the heartbeat and keeps its relay credentials for a later ice restart', async () => {
     const [alice, bob] = [createClient('alice'), createClient('bob')] as [Client, Client];
     await startCall(alice);
     await joinCall(bob, alice);
@@ -430,7 +431,7 @@ describe('group call direct route end to end', () => {
 
     expect(server.heartbeats.filter((beat) => 'relayed' in beat).map((beat) => beat.relayed)).toEqual([false]);
     expect(server.relayRevocations).toContain('alice');
-    expect(peer.dropped).toBe(1);
+    expect(peer.dropped).toBe(0);
   });
 });
 
