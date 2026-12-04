@@ -381,6 +381,26 @@ describe('group key manager', () => {
     expect(untrusted).toHaveLength(2);
   });
 
+  it('starts a fresh retry schedule for a transient failure that happens after an earlier give up', async () => {
+    vi.useFakeTimers();
+    let available = false;
+    keys = build({
+      seal: (to, epoch) => (to === 'carol' ? Promise.reject(new Error('lookup timed out')) : Promise.resolve(`sealed:${to}:${epoch}`)),
+      open: (incoming) => (available ? open(incoming) : Promise.reject(new Error('lookup timed out'))),
+    });
+    await keys.applyState(state());
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS.reduce((total, delay) => total + delay, 0));
+    expect(untrusted).toEqual(['carol']);
+
+    await keys.receive(payload());
+    expect(untrusted).toEqual(['carol']);
+    available = true;
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS[0]!);
+
+    expect(untrusted).toEqual(['carol']);
+    expect(sink.receiveKeys).toEqual([['bob', 9, keyOf(9)]]);
+  });
+
   it('keeps a key payload whose sender is unavailable and opens it on the retry', async () => {
     vi.useFakeTimers();
     let available = false;

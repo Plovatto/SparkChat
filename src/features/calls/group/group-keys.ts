@@ -329,6 +329,7 @@ export class GroupKeyManager {
     for (const { from } of unopened) {
       this.reject(call, from);
     }
+    this.retryAttempt = 0;
   }
 
   private scheduleRetry(): void {
