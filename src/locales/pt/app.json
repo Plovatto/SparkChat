@@ -1003,6 +1003,11 @@
           "empty": "Ninguém disponível para adicionar",
           "failed": "Não foi possível convidar esta pessoa",
           "send": "Convidar {{name}}",
+          "subtitle": "Chame mais alguém para esta chamada",
+          "action": "Convidar",
+          "retry": "Chamar de novo",
+          "search": "Buscar pessoas",
+          "noResults": "Ninguém encontrado",
           "outcome": {
             "ringing": "Chamando",
             "accepted": "Entrou",

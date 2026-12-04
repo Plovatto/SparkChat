@@ -8,6 +8,7 @@ import { useBackdropDismiss } from '@hooks/useBackdropDismiss';
 import { useBackLayer } from '@hooks/useBackLayer';
 import { useBodyScrollLock } from '@hooks/useBodyScrollLock';
 import { useEscapeKey } from '@hooks/useEscapeKey';
+import { trapTabFocus } from '@lib/dom/trap-tab-focus';
 
 interface ModalProps {
   isOpen: boolean;
@@ -19,6 +20,8 @@ interface ModalProps {
   maxWidth?: string;
   bodyStyle?: CSSProperties;
   panelClassName?: string;
+  zIndex?: number;
+  labelledBy?: string;
 }
 
 interface ModalContent {
@@ -27,11 +30,12 @@ interface ModalContent {
   children: ReactNode;
 }
 
-export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName }: ModalProps) {
+export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName, zIndex = 10000, labelledBy }: ModalProps) {
   const { t } = useTranslation();
   const { theme } = useTheme();
   const { isPresent, isExiting } = usePresence(isOpen, MOTION_DURATION_MS.normal);
   const lastContentRef = useRef<ModalContent>({ children: null });
+  const panelRef = useRef<HTMLDivElement>(null);
   useBodyScrollLock(isOpen);
   useEscapeKey(isOpen, onClose);
   useBackLayer(isOpen, onClose);
@@ -61,19 +65,24 @@ export function Modal({ isOpen, title, header, onClose, showCloseButton = true, 
           background: theme.overlay,
           backdropFilter: 'blur(8px)',
           WebkitBackdropFilter: 'blur(8px)',
-          zIndex: 9999,
+          zIndex: zIndex - 1,
         }}
         {...backdropDismissProps}
       />
 
       <div
+        ref={panelRef}
+        role={labelledBy ? 'dialog' : undefined}
+        aria-modal={labelledBy ? true : undefined}
+        aria-labelledby={labelledBy}
+        onKeyDown={labelledBy ? (event) => trapTabFocus(event, panelRef.current) : undefined}
         className={`sc-modal-panel${panelClassName ? ` ${panelClassName}` : ''}${exitClassName}`}
         style={{
           position: 'fixed',
           top: '50%',
           left: '50%',
           transform: 'translate(-50%, -50%)',
-          zIndex: 10000,
+          zIndex,
           width: 'calc(100% - 2 * var(--sc-modal-gutter, 5%))',
           maxWidth,
         }}
