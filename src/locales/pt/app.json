@@ -1018,6 +1018,9 @@
         "title": "Chamada em grupo",
         "joining": "Entrando…",
         "waitingKey": "Aguardando a chave de criptografia…",
+        "screenBusy": "Alguém já está compartilhando a tela",
+        "sfuFailed": "A conexão com o servidor de mídia falhou",
+        "flipCamera": "Virar câmera",
         "route": {
           "direct": "Conexão direta",
           "sfu": "Via servidor",

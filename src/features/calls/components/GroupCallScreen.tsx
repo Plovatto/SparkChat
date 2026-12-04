@@ -1,73 +1,44 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuLoaderCircle, LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuMinimize2, LuRefreshCw, LuServer, LuUserPlus, LuZap, LuVideo, LuVideoOff } from 'react-icons/lu';
+import { LuEyeOff, LuMic, LuMicOff, LuMinimize2, LuPhoneOff, LuRefreshCw, LuScreenShare, LuScreenShareOff, LuServer, LuServerCrash, LuSwitchCamera, LuUserPlus, LuVideo, LuVideoOff, LuWifiOff, LuZap } from 'react-icons/lu';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
 import { useCall } from '../call-context';
-import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
-import { isMounted } from '../lib/presence';
+import { useGroupCall, type GroupCallSnapshot, type GroupMediaSnapshot, type GroupParticipant, type GroupRemoteMedia } from '../group';
+import { supportsOutputSelection } from '../lib/audio-output';
+import { useDuckLevel } from '../lib/call-settings';
 import { supportsScreenShare } from '../lib/media-devices';
-import { useStreamOn } from './call-hooks';
+import { isMounted, type PresenceStage } from '../lib/presence';
+import { speakingClass } from '../lib/self-speaking';
+import { mirrorSelfView } from '../lib/self-view';
+import { describeShareSurface, type ShareSurfaceKind } from '../lib/share-surface';
+import { describeSurface } from '../lib/stage-layout';
+import { CallNote } from './CallNote';
+import { CallQualityBars } from './CallQualityBars';
+import { CallSettingsButton } from './CallSettingsButton';
+import type { BroadcastSettings } from './DevicePicker';
+import { GroupCallAudio } from './GroupCallAudio';
+import { GroupTile } from './GroupTile';
+import { StageStream } from './StageStream';
+import { TorchButton } from './TorchButton';
+import { useToggleRipple } from './call-hooks';
+import { useDuckedVolume } from './use-ducking';
 import { useGroupGrid } from './use-group-grid';
 import { usePresence } from './use-presence';
+import { useTorch } from './use-torch';
 import '../styles/group-call.css';
 
-function StreamVideo({ stream, mirrored = false, className = 'sc-group-tile__video' }: { stream: MediaStream; mirrored?: boolean; className?: string }) {
-  const ref = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    if (ref.current && ref.current.srcObject !== stream) {
-      ref.current.srcObject = stream;
-    }
-  }, [stream]);
-  return <video ref={ref} autoPlay playsInline muted className={className} data-mirror={mirrored || undefined} />;
+interface RemoteScreenExtras {
+  screenAudio?: MediaStream | null;
+  screenPaused?: boolean;
+  screenSurface?: ShareSurfaceKind | null;
+  screenLabel?: string | null;
+  screenMovie?: boolean;
 }
 
-function StreamAudio({ stream }: { stream: MediaStream }) {
-  const ref = useRef<HTMLAudioElement>(null);
-  useStreamOn(ref, stream);
-  return <audio ref={ref} autoPlay data-call-audio="group" />;
-}
-
-interface TileProps {
-  userId: string;
-  name: string;
-  avatar: number;
-  video: MediaStream | null;
-  speaking: boolean;
-  muted: boolean;
-  mirrored?: boolean;
-  waiting?: string;
-  index: number;
-}
-
-function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored, waiting, index }: TileProps) {
-  return (
-    <div className={`sc-call-person${speaking ? ' is-speaking' : ''}`} data-video={video !== null} data-dim={waiting ? true : undefined} style={{ '--tile-index': index } as CSSProperties}>
-      <span className="sc-call-aura" aria-hidden="true">
-        <Avatar userId={userId} avatarIndex={avatar} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
-      </span>
-      <div className="sc-call-person__center">
-        {video ? (
-          <StreamVideo stream={video} mirrored={mirrored} className="sc-call-self-video" />
-        ) : (
-          <span className="sc-call-person__halo">
-            <Avatar userId={userId} avatarIndex={avatar} size={112} iconSize={52} className={`sc-call-avatar${speaking ? ' sc-call-speaking' : ''}`} style={{ width: undefined, height: undefined }} />
-          </span>
-        )}
-      </div>
-      <span className="sc-call-chip sc-call-name-chip">
-        <span>{name}</span>
-        {muted && <LuMicOff size={14} className="sc-call-name-chip__muted" aria-hidden="true" />}
-      </span>
-      {waiting ? (
-        <span role="status">
-          <LuLoaderCircle size={20} className="sc-call-spin sc-group-tile__spinner" aria-hidden="true" title={waiting} />
-          <span className="sc-call-visually-hidden">{waiting}</span>
-        </span>
-      ) : undefined}
-    </div>
-  );
+interface LocalScreenExtras {
+  screenPaused?: boolean;
 }
 
 const ROUTE_VIEW = {
@@ -88,6 +59,7 @@ function RouteIndicator({ topology }: { topology: keyof typeof ROUTE_VIEW }) {
 }
 
 const GRID_GAP = 10;
+const SCREEN_BUSY_MS = 5000;
 
 function endedText(snapshot: GroupCallSnapshot): string {
   const reason = snapshot.notice?.kind ?? snapshot.endReason ?? 'completed';
@@ -97,50 +69,116 @@ function endedText(snapshot: GroupCallSnapshot): string {
   return translate(`calls.group.ended.${reason}`);
 }
 
+function remoteScreen(remote: GroupRemoteMedia | null): (GroupRemoteMedia & RemoteScreenExtras) | null {
+  return remote;
+}
+
+function localScreen(media: GroupMediaSnapshot): GroupMediaSnapshot & LocalScreenExtras {
+  return media;
+}
+
 export function GroupCallScreen() {
-  const { t } = useTranslation();
   const group = useGroupCall();
-  const call = useCall();
   const lastRef = useRef<GroupCallSnapshot | null>(null);
   const { snapshot: live } = group;
   const open = live.phase !== 'idle';
   const stage = usePresence(open, 280, 180);
-  const screenRef = useRef<HTMLDivElement>(null);
-  const { minimized } = group;
-  useEffect(() => {
-    if (open && !minimized) {
-      screenRef.current?.focus({ preventScroll: true });
-    }
-  }, [open, minimized, stage]);
   if (open) {
     lastRef.current = live;
   }
   const snapshot = open ? live : lastRef.current;
-  const selfId = getCurrentIdentity()?.userId ?? '';
-  const gridRef = useRef<HTMLDivElement>(null);
-  const hasStage = snapshot ? snapshot.media.remotes.some((remote) => remote.screen !== null) || (snapshot.media.screenSharing && snapshot.media.screenStream !== null) : false;
-  const gridCount = snapshot ? snapshot.participants.filter((participant) => participant.userId !== selfId).length + 1 : 1;
-  const grid = useGroupGrid(gridRef, gridCount, GRID_GAP, snapshot !== null && snapshot.phase !== 'ended' && !hasStage);
   if (!isMounted(stage) || !snapshot) {
     return null;
   }
+  return <GroupCallView snapshot={snapshot} stage={stage} />;
+}
+
+function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage: PresenceStage }) {
+  const { t } = useTranslation();
+  const group = useGroupCall();
+  const call = useCall();
+  const screenRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [duckLevel, setDuckLevel] = useDuckLevel();
+  const { minimized, screenBusy } = group;
+  const dismissBusyRef = useRef(group.dismissScreenBusy);
+  dismissBusyRef.current = group.dismissScreenBusy;
   const { media } = snapshot;
   const ended = snapshot.phase === 'ended';
   const joining = snapshot.phase === 'joining';
   const reconnecting = snapshot.phase === 'reconnecting';
+  const running = snapshot.phase === 'active' || reconnecting;
+  const selfId = getCurrentIdentity()?.userId ?? '';
   const others: GroupParticipant[] = snapshot.participants.filter((participant) => participant.userId !== selfId);
   const remoteById = new Map(media.remotes.map((remote) => [remote.userId, remote]));
-  const sharer = media.remotes.find((remote) => remote.screen !== null) ?? null;
-  const stageStream = sharer?.screen ?? (media.screenSharing ? media.screenStream : null);
-  const stageLabel = sharer ? t('calls.share.peerTitle', { name: call.peerDisplay(sharer.userId)?.name ?? '' }) : t('calls.share.yourScreen');
+  const sharer = remoteScreen(media.remotes.find((remote) => remote.screen !== null) ?? null);
+  const localSharing = media.screenSharing && media.screenStream !== null;
+  const stageStream = sharer?.screen ?? (localSharing ? media.screenStream : null);
+  const localStage = sharer === null && stageStream !== null;
+  const shareAudio = sharer?.screenAudio ?? null;
+  const sharerMovie = sharer?.screenMovie ?? false;
+  const cinema = stageStream !== null && (sharerMovie || (localStage && media.movieMode));
   const tileCount = others.length + 1;
+  const grid = useGroupGrid(gridRef, tileCount, GRID_GAP, !ended && stageStream === null);
+  const anyoneSpeaking = (media.selfSpeaking && !media.muted) || media.remotes.some((remote) => remote.speaking);
+  const shareVolume = useDuckedVolume(sharerMovie, anyoneSpeaking, call.streamVolume, duckLevel);
+  const cameraTrack = media.cameraOn ? (media.localStream?.getVideoTracks()[0] ?? null) : null;
+  const torch = useTorch(cameraTrack);
+  const [muteRipple, armMuteRipple] = useToggleRipple(media.muted);
+  const [cameraRipple, armCameraRipple] = useToggleRipple(media.cameraOn);
+  const [shareRipple, armShareRipple] = useToggleRipple(media.screenSharing);
+
+  useEffect(() => {
+    if (!minimized) {
+      screenRef.current?.focus({ preventScroll: true });
+    }
+  }, [minimized, stage]);
+
+  useEffect(() => {
+    if (!screenBusy) {
+      return;
+    }
+    const timer = setTimeout(() => dismissBusyRef.current(), SCREEN_BUSY_MS);
+    return () => clearTimeout(timer);
+  }, [screenBusy]);
+
+  const sharerName = sharer ? (call.peerDisplay(sharer.userId)?.name ?? '') : '';
+  const stageLabel = sharer ? t('calls.share.peerTitle', { name: sharerName }) : t('calls.share.yourScreen');
+  const ownSurface = localStage ? describeShareSurface(media.screenStream) : null;
+  const surfaceKind = sharer ? (sharer.screenSurface ?? 'unknown') : (ownSurface?.kind ?? 'unknown');
+  const surfaceDetail = describeSurface(t(sharer ? `calls.share.peerSurface.${surfaceKind}` : `calls.share.surface.${surfaceKind}`), sharer ? sharer.screenLabel : ownSurface?.label, surfaceKind === 'unknown');
+  const sharerPaused = localSharing && (localScreen(media).screenPaused ?? false);
+  const sfuFailed = media.failure === 'sfu-failed';
   const me = call.peerDisplay(selfId);
   const title = group.roomTitle(snapshot.roomId) || t('calls.group.title');
+  const muteLabel = media.muted ? t('calls.unmute') : t('calls.mute');
+  const selfSpeaking = media.selfSpeaking && !media.muted;
+  const cameraLabel = media.cameraOn ? t('calls.cameraOff') : t('calls.cameraOn');
+  const shareLabel = media.screenSharing ? t('calls.share.stop') : t('calls.share.start');
+  const notes = !ended && ((media.unstable && running) || sfuFailed || sharerPaused || screenBusy);
+
+  const broadcast: BroadcastSettings | null =
+    localSharing || sharer
+      ? {
+          sharer: localSharing
+            ? {
+                movieMode: media.movieMode,
+                onMovieMode: group.setMovieMode,
+                hasAudio: (media.screenStream?.getAudioTracks().length ?? 0) > 0,
+                previewHidden: call.sharePreviewHidden,
+                onPreviewHidden: call.setSharePreviewHidden,
+                ...(group.canChangeScreenSource ? { onChangeSource: group.changeScreenSource } : {}),
+              }
+            : null,
+          receiver: sharer ? { hasAudio: shareAudio !== null, volume: call.streamVolume, onVolume: call.setStreamVolume, movie: sharerMovie, duckLevel, onDuckLevel: setDuckLevel } : null,
+        }
+      : null;
 
   return (
-    <div ref={screenRef} tabIndex={-1} className="sc-call-screen sc-group-screen" data-state={stage} data-minimized={group.minimized || undefined} role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={screenRef} tabIndex={-1} className="sc-call-screen sc-group-screen" data-state={stage} data-minimized={minimized || undefined} data-cinema={cinema} role="dialog" aria-modal="true" aria-label={title}>
       <div className="sc-call-bg" aria-hidden="true" />
-      <header className="sc-group-top">
+      <header ref={topRef} className="sc-group-top">
         {!ended && (
           <button type="button" className="sc-group-top__btn sc-group-top__btn--start" onClick={() => group.setMinimized(true)} title={t('calls.minimize')} aria-label={t('calls.minimize')}>
             <LuMinimize2 size={18} aria-hidden="true" />
@@ -155,8 +193,26 @@ export function GroupCallScreen() {
         <span className={ended ? 'sc-group-top__meta sc-call-visually-hidden' : 'sc-group-top__meta'} aria-live="polite">
           {ended ? endedText(snapshot) : joining ? t('calls.group.joining') : reconnecting ? t('calls.status.reconnecting') : t('calls.group.count', { count: tileCount })}
         </span>
-        {!ended && snapshot.topology && <RouteIndicator topology={snapshot.topology} />}
+        {!ended && (snapshot.topology || media.quality !== null) && (
+          <span className="sc-group-top__signal">
+            {snapshot.topology && <RouteIndicator topology={snapshot.topology} />}
+            <CallQualityBars bars={media.quality} />
+          </span>
+        )}
       </header>
+
+      {notes && (
+        <div className="sc-call-notes sc-group-notes">
+          {media.unstable && running && <CallNote icon={<LuWifiOff size={16} />}>{t('calls.unstable')}</CallNote>}
+          {sfuFailed && <CallNote icon={<LuServerCrash size={16} />}>{t('calls.group.sfuFailed')}</CallNote>}
+          {sharerPaused && <CallNote icon={<LuEyeOff size={16} />}>{t('calls.share.pausedSharer')}</CallNote>}
+          {screenBusy && (
+            <CallNote icon={<LuScreenShareOff size={16} />} tone="info">
+              {t('calls.group.screenBusy')}
+            </CallNote>
+          )}
+        </div>
+      )}
 
       <main className="sc-group-body" data-ended={ended || undefined}>
         {ended ? (
@@ -177,8 +233,11 @@ export function GroupCallScreen() {
           <>
             {stageStream && (
               <div className="sc-group-stage">
-                <StreamVideo stream={stageStream} />
-                <span className="sc-call-chip sc-group-stage__label">{stageLabel}</span>
+                <StageStream stream={stageStream} local={localStage} label={stageLabel} previewHidden={localStage && call.sharePreviewHidden} paused={sharer?.screenPaused ?? false} />
+                <span className="sc-call-chip sc-group-stage__label">
+                  <span>{stageLabel}</span>
+                  {surfaceDetail ? <span className="sc-group-stage__detail">{surfaceDetail}</span> : undefined}
+                </span>
               </div>
             )}
             <div
@@ -192,9 +251,9 @@ export function GroupCallScreen() {
                 name={t('calls.you')}
                 avatar={me?.avatar ?? 0}
                 video={media.cameraOn ? media.localStream : null}
-                speaking={media.selfSpeaking && !media.muted}
+                speaking={selfSpeaking}
                 muted={media.muted}
-                mirrored
+                mirrored={mirrorSelfView(media.localStream)}
                 index={0}
               />
               {others.map((participant, position) => {
@@ -216,7 +275,7 @@ export function GroupCallScreen() {
                 );
               })}
             </div>
-            {media.remotes.map((remote) => remote.audio && <StreamAudio key={remote.userId} stream={remote.audio} />)}
+            <GroupCallAudio remotes={media.remotes} shareAudio={shareAudio} shareVolume={shareVolume} />
           </>
         )}
       </main>
@@ -224,19 +283,86 @@ export function GroupCallScreen() {
       {!ended && (
         <footer className="sc-group-dock">
           <div className="sc-call-controls" role="toolbar" aria-label={t('calls.group.controls')}>
-            <button type="button" className="sc-call-round" data-tone={media.muted ? 'off' : undefined} onClick={group.toggleMute} title={media.muted ? t('calls.unmute') : t('calls.mute')} aria-label={media.muted ? t('calls.unmute') : t('calls.mute')} aria-pressed={media.muted}>
-              {media.muted ? <LuMicOff size={22} /> : <LuMic size={22} />}
+            <button
+              type="button"
+              className={speakingClass('sc-call-round', selfSpeaking)}
+              data-tone={media.muted ? 'off' : undefined}
+              onClick={() => {
+                armMuteRipple();
+                group.toggleMute();
+              }}
+              title={selfSpeaking ? `${muteLabel} · ${t('calls.micPickingUp')}` : muteLabel}
+              aria-label={muteLabel}
+              aria-pressed={media.muted}
+              data-ripple={muteRipple}
+            >
+              <span key={media.muted ? 'muted' : 'live'} className="sc-call-icon-swap">
+                {media.muted ? <LuMicOff size={22} /> : <LuMic size={22} />}
+              </span>
             </button>
-            <button type="button" className="sc-call-round" data-tone={media.cameraOn ? 'on' : undefined} onClick={group.toggleCamera} title={media.cameraOn ? t('calls.cameraOff') : t('calls.cameraOn')} aria-label={media.cameraOn ? t('calls.cameraOff') : t('calls.cameraOn')} aria-pressed={media.cameraOn} disabled={joining}>
-              {media.cameraOn ? <LuVideo size={22} /> : <LuVideoOff size={22} />}
+            <button
+              type="button"
+              className="sc-call-round"
+              data-tone={media.cameraOn ? 'on' : undefined}
+              onClick={() => {
+                if (media.cameraOn) {
+                  torch.release();
+                }
+                armCameraRipple();
+                group.toggleCamera();
+              }}
+              title={cameraLabel}
+              aria-label={cameraLabel}
+              aria-pressed={media.cameraOn}
+              data-ripple={cameraRipple}
+              disabled={joining}
+            >
+              <span key={media.cameraOn ? 'on' : 'off'} className="sc-call-icon-swap">
+                {media.cameraOn ? <LuVideo size={22} /> : <LuVideoOff size={22} />}
+              </span>
             </button>
-            {supportsScreenShare() && (
-              <button type="button" className="sc-call-round" data-tone={media.screenSharing ? 'live' : undefined} onClick={group.toggleScreen} title={media.screenSharing ? t('calls.share.stop') : t('calls.share.start')} aria-label={media.screenSharing ? t('calls.share.stop') : t('calls.share.start')} aria-pressed={media.screenSharing} disabled={joining}>
-                {media.screenSharing ? <LuScreenShareOff size={21} /> : <LuScreenShare size={21} />}
+            {group.canFlipCamera && media.cameraOn && (
+              <button type="button" className="sc-call-round" onClick={group.flipCamera} title={t('calls.group.flipCamera')} aria-label={t('calls.group.flipCamera')} disabled={joining}>
+                <LuSwitchCamera size={21} />
               </button>
             )}
+            <TorchButton torch={torch} disabled={joining} />
+            {supportsScreenShare() && (
+              <span className="sc-call-anchor">
+                <button
+                  type="button"
+                  className="sc-call-round"
+                  data-tone={media.screenSharing ? 'live' : undefined}
+                  onClick={() => {
+                    armShareRipple();
+                    group.toggleScreen();
+                  }}
+                  title={shareLabel}
+                  aria-label={shareLabel}
+                  aria-pressed={media.screenSharing}
+                  data-ripple={shareRipple}
+                  data-active={media.screenSharing}
+                  disabled={joining}
+                >
+                  <span key={media.screenSharing ? 'live' : 'idle'} className="sc-call-icon-swap">
+                    {media.screenSharing ? <LuScreenShareOff size={21} /> : <LuScreenShare size={21} />}
+                  </span>
+                </button>
+                {media.screenSharing && <span className="sc-call-round__live" aria-hidden="true" />}
+              </span>
+            )}
+            <CallSettingsButton cameraOn={media.cameraOn} supportsOutput={supportsOutputSelection()} onAudioOutput={call.changeAudioOutput} infoRef={topRef} broadcast={broadcast} />
             <span className="sc-call-controls__divider" aria-hidden="true" />
-            <button type="button" className="sc-call-round sc-call-round--danger" onClick={group.leave} title={t('calls.hangup')} aria-label={t('calls.hangup')}>
+            <button
+              type="button"
+              className="sc-call-round sc-call-round--danger"
+              onClick={() => {
+                torch.release();
+                group.leave();
+              }}
+              title={t('calls.hangup')}
+              aria-label={t('calls.hangup')}
+            >
               <LuPhoneOff size={22} />
             </button>
           </div>

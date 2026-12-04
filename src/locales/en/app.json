@@ -1018,6 +1018,9 @@
         "title": "Group call",
         "joining": "Joining…",
         "waitingKey": "Waiting for the encryption key…",
+        "screenBusy": "Someone is already sharing their screen",
+        "sfuFailed": "The connection to the media server failed",
+        "flipCamera": "Flip camera",
         "route": {
           "direct": "Direct connection",
           "sfu": "Through server",

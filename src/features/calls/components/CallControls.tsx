@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuSettings, LuUserPlus, LuVideo, LuVideoOff } from 'react-icons/lu';
-import { useMediaQuery } from '@hooks/useMediaQuery';
+import { LuMic, LuMicOff, LuPhoneOff, LuScreenShare, LuScreenShareOff, LuUserPlus, LuVideo, LuVideoOff } from 'react-icons/lu';
 import { useCall, useLocalSpeaking } from '../call-context';
 import { useGroupCall } from '../group';
 import { speakingClass } from '../lib/self-speaking';
-import { isMounted } from '../lib/presence';
-import { useDevicePrefs } from '../lib/call-settings';
-import { usePresence } from './use-presence';
-import { DevicePicker, type BroadcastSettings, type DeviceSelection } from './DevicePicker';
+import { CallSettingsButton } from './CallSettingsButton';
+import type { BroadcastSettings } from './DevicePicker';
 import { TorchButton } from './TorchButton';
 import { useTorch } from './use-torch';
 import { useToggleRipple } from './call-hooks';
@@ -21,21 +18,11 @@ interface CallControlsProps {
   onPanelChange?: (open: boolean) => void;
 }
 
-const PANEL_GAP_PX = 24;
-const MIN_PANEL_HEIGHT_PX = 220;
-
 export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast = null, onPanelChange }: CallControlsProps) {
   const { t } = useTranslation();
   const call = useCall();
   const group = useGroupCall();
   const localSpeaking = useLocalSpeaking();
-  const [showDevices, setShowDevices] = useState(false);
-  const panelStage = usePresence(showDevices, 220, 160);
-  const [panelHeight, setPanelHeight] = useState<number | undefined>(undefined);
-  const prefs = useDevicePrefs();
-  const selected: DeviceSelection = { audioInput: prefs.audioInput, videoInput: prefs.videoInput, audioOutput: prefs.audioOutput };
-  const settingsRef = useRef<HTMLButtonElement>(null);
-  const popover = useMediaQuery('(min-width: 600px)');
   const { snapshot } = call;
   const connected = snapshot.state.phase === 'active' || snapshot.state.phase === 'reconnecting';
   const [muteRipple, armMuteRipple] = useToggleRipple(snapshot.muted);
@@ -48,40 +35,8 @@ export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast
   const torch = useTorch(snapshot.cameraOn ? (snapshot.localStream?.getVideoTracks()[0] ?? null) : null);
   const shareLabel = snapshot.screenSharing ? t('calls.share.stop') : shareBlocked ? t('calls.share.unavailable') : t('calls.share.start');
 
-  useEffect(() => {
-    onPanelChange?.(showDevices);
-  }, [showDevices, onPanelChange]);
-
-  useEffect(() => () => onPanelChange?.(false), [onPanelChange]);
-
-  useLayoutEffect(() => {
-    if (!showDevices || !popover) {
-      setPanelHeight(undefined);
-      return;
-    }
-    const measure = () => {
-      const button = settingsRef.current?.getBoundingClientRect();
-      if (!button) {
-        return;
-      }
-      const top = infoRef?.current?.getBoundingClientRect().bottom ?? 84;
-      setPanelHeight(Math.max(MIN_PANEL_HEIGHT_PX, Math.floor(button.top - top - PANEL_GAP_PX)));
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [showDevices, popover, infoRef]);
-
-  const closeDevices = useCallback((restoreFocus: boolean) => {
-    setShowDevices(false);
-    if (restoreFocus) {
-      settingsRef.current?.focus();
-    }
-  }, []);
-
   return (
     <div className="sc-call-controls" role="toolbar" aria-label={t('calls.settings')}>
-      {isMounted(panelStage) && <span className="sc-call-scrim" data-state={panelStage} aria-hidden="true" />}
       <button
         type="button"
         className={speakingClass('sc-call-round', localSpeaking)}
@@ -150,36 +105,7 @@ export function CallControls({ supportsOutput, onAudioOutput, infoRef, broadcast
           <LuUserPlus size={21} />
         </button>
       )}
-      <span className="sc-call-anchor">
-        <button
-          ref={settingsRef}
-          type="button"
-          className="sc-call-round sc-call-round--settings"
-          onClick={() => setShowDevices((value) => !value)}
-          title={t('calls.settings')}
-          aria-label={t('calls.settings')}
-          aria-expanded={showDevices}
-          aria-haspopup="dialog"
-          data-active={showDevices}
-        >
-          <LuSettings size={21} />
-        </button>
-        {isMounted(panelStage) && (
-          <DevicePicker
-            stage={panelStage}
-            broadcast={broadcast}
-            cameraOn={snapshot.cameraOn}
-            supportsOutput={supportsOutput}
-            selected={selected}
-            maxHeight={panelHeight}
-            trigger={settingsRef}
-            onAudioInput={call.changeAudioInput}
-            onVideoInput={call.changeVideoInput}
-            onAudioOutput={onAudioOutput}
-            onClose={closeDevices}
-          />
-        )}
-      </span>
+      <CallSettingsButton cameraOn={snapshot.cameraOn} supportsOutput={supportsOutput} onAudioOutput={onAudioOutput} infoRef={infoRef} broadcast={broadcast} onPanelChange={onPanelChange} />
       <span className="sc-call-controls__divider" aria-hidden="true" />
       <button
         type="button"
