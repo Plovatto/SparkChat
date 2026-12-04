@@ -581,6 +581,20 @@ describe('invites and availability', () => {
     expect(c.getSnapshot().inviteErrors).toEqual({});
   });
 
+  it('matches a refused invite by the id it was sent with, even out of order', async () => {
+    const c = build({ resolvePeer: () => Promise.resolve({ peer: { publicKey: 'peer-key', signingPublicKey: 'peer-signing' } }) });
+    const target = { callId: CALL_ID, kind: 'voice' as const };
+    await c.invite(target, 'carol');
+    await c.invite(target, 'dave');
+    expect(socket.emitted('group-call:invite').map((payload) => payload.clientTempId)).toEqual(['carol', 'dave']);
+
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'call.rateLimited', clientTempId: 'dave' });
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'call.peerBusy' });
+
+    expect(c.getSnapshot().inviteErrors).toEqual({ dave: 'call.rateLimited', carol: 'call.peerBusy' });
+    expect(c.getSnapshot().invites).toEqual({});
+  });
+
   it('never rings for a private invite without a verifiable envelope', async () => {
     const c = build();
     socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'private', roomId: null, kind: 'voice', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });

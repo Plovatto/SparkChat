@@ -91,6 +91,7 @@ class GroupMediaRunner implements GroupMediaEngine {
   private readonly pulls: GroupPulls;
   private readonly pullHealth = new PullHealth();
   private readonly deviceChanges = createSerialQueue();
+  private microphoneSwitch: Promise<void> | null = null;
   private call: ActiveCall | null = null;
   private deferred: Array<() => void> | null = null;
   private generation = 0;
@@ -275,6 +276,21 @@ class GroupMediaRunner implements GroupMediaEngine {
   }
 
   switchMicrophone(): Promise<void> {
+    if (this.microphoneSwitch && this.media.track('audio')?.readyState !== 'live') {
+      return this.microphoneSwitch;
+    }
+    const running = this.replaceMicrophone();
+    this.microphoneSwitch = running;
+    const settled = () => {
+      if (this.microphoneSwitch === running) {
+        this.microphoneSwitch = null;
+      }
+    };
+    running.then(settled, settled);
+    return running;
+  }
+
+  private replaceMicrophone(): Promise<void> {
     return this.deviceChanges(async () => {
       const call = this.call;
       const stream = this.media.stream;

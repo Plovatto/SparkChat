@@ -343,7 +343,7 @@ export class GroupCallController {
     }
     this.pendingInvites = [...this.pendingInvites, inviteeId];
     this.update({ invites: { ...this.snapshot.invites, [inviteeId]: 'ringing' } });
-    this.deps.socket.emit('group-call:invite', { callId: target.callId, inviteeId, envelope, device: this.deps.tabDevice() });
+    this.deps.socket.emit('group-call:invite', { callId: target.callId, inviteeId, envelope, device: this.deps.tabDevice(), clientTempId: inviteeId });
   }
 
   setPreferredLayer(userId: string, layer: SimulcastLayer): void {
@@ -593,11 +593,25 @@ export class GroupCallController {
   }
 
   private onInviteUpdate({ inviteeId, outcome }: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }): void {
+    this.settleInvite(inviteeId);
+    this.update({ invites: { ...this.snapshot.invites, [inviteeId]: outcome } });
+  }
+
+  private settleInvite(inviteeId: string): void {
     const index = this.pendingInvites.indexOf(inviteeId);
     if (index >= 0) {
       this.pendingInvites = this.pendingInvites.filter((_, position) => position !== index);
     }
-    this.update({ invites: { ...this.snapshot.invites, [inviteeId]: outcome } });
+  }
+
+  private refusedInvitee(clientTempId: string | undefined): string | undefined {
+    if (clientTempId !== undefined) {
+      this.settleInvite(clientTempId);
+      return clientTempId;
+    }
+    const [oldest, ...waiting] = this.pendingInvites;
+    this.pendingInvites = waiting;
+    return oldest;
   }
 
   private failInvite(inviteeId: string, code: string): void {
@@ -828,8 +842,7 @@ export class GroupCallController {
   private onSocketError(payload: SocketErrorPayload): void {
     const { event } = payload;
     if (event === 'group-call:invite') {
-      const [inviteeId, ...waiting] = this.pendingInvites;
-      this.pendingInvites = waiting;
+      const inviteeId = this.refusedInvitee(payload.clientTempId);
       const code = payload.code ?? 'groupCall.error';
       if (inviteeId === undefined) {
         this.update({ inviteError: code });

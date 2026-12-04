@@ -6,8 +6,6 @@ import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
 import { useCall } from '../call-context';
 import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
-import { applySink } from '../lib/audio-output';
-import { devicePrefs } from '../lib/call-settings';
 import { isMounted } from '../lib/presence';
 import { supportsScreenShare } from '../lib/media-devices';
 import { useStreamOn } from './call-hooks';
@@ -28,15 +26,6 @@ function StreamVideo({ stream, mirrored = false, className = 'sc-group-tile__vid
 function StreamAudio({ stream }: { stream: MediaStream }) {
   const ref = useRef<HTMLAudioElement>(null);
   useStreamOn(ref, stream);
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) {
-      return;
-    }
-    const route = () => applySink(element, devicePrefs.get().audioOutput);
-    route();
-    return devicePrefs.subscribe(route);
-  }, []);
   return <audio ref={ref} autoPlay data-call-audio="group" />;
 }
 

@@ -16,6 +16,7 @@ import { createFrameTransformer, handleWorkerMessage, type EncodedFrameLike, typ
 import { KEY_ACTIVATE_DELAY_MS } from './group-keys';
 import { createGroupMediaEngine, groupCallSupport, GroupCallController } from './index';
 import { SfuSession } from './sfu-session';
+import { DIRECT_LINGER_MS } from './topology-switch';
 
 const NAMES = ['alice', 'bob', 'carol'] as const;
 const ROOM = 'room-1';
@@ -389,6 +390,7 @@ describe('group call media end to end', () => {
 describe('group call direct route end to end', () => {
   it('returns to a direct link once two remain, asking the controller for the ice servers', async () => {
     const { alice, bob, carol } = await threeClients();
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
 
     const asked = server.iceRequests.length;
 

@@ -769,6 +769,27 @@ describe('group media engine sfu recovery', () => {
     expect(sfu().restarts).toBe(2);
   });
 
+  it('still uses a restart that succeeds after the watchdog gave up on it', async () => {
+    const { engine, sfu } = await onSfu();
+    let finish: () => void = () => undefined;
+    sfu().restartResult = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+    sfu().fail();
+    await flush();
+    await vi.advanceTimersByTimeAsync(SFU_RESTART_WATCHDOG_MS);
+    const pulls = sfu().pullCalls.length;
+    finish();
+    await flush();
+
+    expect(sfu().pullCalls.length).toBe(pulls + 1);
+    expect(engine.getSnapshot().failure).toBeNull();
+    await vi.advanceTimersByTimeAsync(SFU_SLOW_RESTART_MS);
+    expect(sfu().restarts).toBe(1);
+  });
+
   it('retries when a restart reconnects and then fails to republish', async () => {
     const { sfu } = await onSfu();
     sfu().restartResult = () => {
@@ -887,9 +908,11 @@ describe('group media engine media', () => {
 
     crypto.emit({ type: 'first-frame', senderId: 'bob', kind: 'audio' });
 
+    expect(engine.getSnapshot().route).toBe('sfu');
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
     expect(release).toHaveBeenCalledTimes(1);
     expect(mic.readyState).toBe('live');
-    expect(engine.getSnapshot().route).toBe('sfu');
   });
 
   it('keeps the call with audio when the camera is denied', async () => {
@@ -975,6 +998,26 @@ describe('group media engine media', () => {
     expect(engine.getSnapshot().localStream?.getAudioTracks()).toEqual([fresh]);
     expect(fresh.enabled).toBe(false);
     expect(replaced).toHaveBeenCalledWith('audio', fresh);
+  });
+
+  it('takes a dead microphone again only once when the device list also reports it', async () => {
+    const mic = fakeTrack('audio');
+    const fresh = fakeTrack('audio');
+    const { engine, deps } = await onSfu(sfu3, {
+      acquireMedia: () => Promise.resolve({ stream: stream(mic, fakeTrack('video')), cameraFailed: false }),
+      acquireMicrophone: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(fresh)),
+    });
+
+    mic.end();
+    await engine.switchMicrophone();
+    await flush();
+
+    expect(deps.acquireMicrophone).toHaveBeenCalledTimes(1);
+    expect(engine.getSnapshot().localStream?.getAudioTracks()).toEqual([fresh]);
+
+    await engine.switchMicrophone();
+
+    expect(deps.acquireMicrophone).toHaveBeenCalledTimes(2);
   });
 
   it('turns the camera off when it ends and cannot be taken again', async () => {

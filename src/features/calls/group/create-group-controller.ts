@@ -5,8 +5,7 @@ import { createSfuApi } from '../api/sfu-api';
 import { monitorSpeaking } from '../lib/audio-level';
 import type { CallSocket, HandedOverCall } from '../lib/call-controller';
 import { lookupPinnedPeer, resolvePinnedPeer } from '../lib/call-peer';
-import { devicePrefs, getAudioProcessing } from '../lib/call-settings';
-import { acquireCameraTrack, acquireLocalMedia, acquireMicrophoneTrack, acquireScreenShare, applyShareConstraints, isMobileDevice, stopStream } from '../lib/media-devices';
+import { acquireScreenShare, applyShareConstraints, isMobileDevice, preferredMediaAcquirers, stopStream } from '../lib/media-devices';
 import { PeerSession } from '../lib/peer-session';
 import type { TabOwnership } from '../lib/tab-ownership';
 import { tabDeviceToken } from '../lib/tab-device';
@@ -52,15 +51,7 @@ export function createGroupController({ socket, getAuth, tabs, isOneToOneLive, h
         isMobile: isMobileDevice,
         isPageHidden: () => document.hidden,
         now: () => Date.now(),
-        acquireMedia: (kind) => {
-          const prefs = devicePrefs.get();
-          return acquireLocalMedia(kind, { audioProcessing: getAudioProcessing(), audioInputId: prefs.audioInput || undefined, videoInputId: prefs.videoInput || undefined, facing: prefs.facing });
-        },
-        acquireCamera: () => {
-          const prefs = devicePrefs.get();
-          return acquireCameraTrack({ videoInputId: prefs.videoInput || undefined, facing: prefs.facing });
-        },
-        acquireMicrophone: () => acquireMicrophoneTrack({ audioInputId: devicePrefs.get().audioInput || undefined, audioProcessing: getAudioProcessing() }),
+        ...preferredMediaAcquirers(),
         acquireScreen: () => acquireScreenShare(),
         applyShareConstraints,
         stopMedia: stopStream,

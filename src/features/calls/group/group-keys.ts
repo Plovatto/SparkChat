@@ -5,8 +5,9 @@ import { otherParticipants, type GroupCallServerState } from './group-call-state
 import { createSerialQueue, type SerialQueue } from './serial-queue';
 
 export const KEY_ACTIVATE_DELAY_MS = 1_000;
-export const MAX_KEY_ACTIVATE_WAIT_MS = 3_000;
-export const KEY_RETRY_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
+export const KEY_DELIVERY_MARGIN_MS = 250;
+export const MAX_KEY_ACTIVATE_DELAY_MS = 1_500;
+export const KEY_RETRY_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
 export const MAX_BUFFERED_KEY_ENVELOPES = 64;
 
 const KEY_INDEX_COUNT = 256;
@@ -33,7 +34,9 @@ interface CallKeys {
   epoch: number;
   index: number;
   key: Uint8Array;
+  startedAt: number;
   activated: boolean;
+  activateBy: ReturnType<typeof setTimeout> | null;
   direct: boolean;
   others: Map<string, boolean>;
   pending: Set<string>;
@@ -80,17 +83,6 @@ export class GroupKeyManager {
     return this.run('state', (isStale) => this.update(state, isStale));
   }
 
-  resendCurrent(): Promise<void> {
-    return this.run('state', (isStale) => {
-      const call = this.call;
-      if (!call || call.direct) {
-        return Promise.resolve(undefined);
-      }
-      call.pending = new Set(call.others.keys());
-      return Promise.resolve({ done: this.distribute(call, isStale) });
-    });
-  }
-
   reset(): void {
     this.generation += 1;
     this.queues = createQueues();
@@ -120,6 +112,7 @@ export class GroupKeyManager {
     if (!call) {
       return;
     }
+    this.clearActivation(call);
     call.key.fill(0);
     for (const userId of call.others.keys()) {
       this.deps.sink.forgetSender(userId);
@@ -152,16 +145,19 @@ export class GroupKeyManager {
       }
       if (previous) {
         this.forgetDeparted(previous, others);
+        this.clearActivation(previous);
         previous.key.fill(0);
       } else {
         this.drop(this.call);
       }
-      call = {
+      const created: CallKeys = {
         callId: state.callId,
         epoch: state.epoch,
         index,
         key,
+        startedAt: this.deps.now(),
         activated: false,
+        activateBy: null,
         direct,
         others,
         pending: new Set(others.keys()),
@@ -169,15 +165,18 @@ export class GroupKeyManager {
         senders: new Map(),
         rejected: new Set(),
       };
-      this.call = call;
+      call = created;
+      this.call = created;
       this.clearRetry();
       this.retryAttempt = 0;
       if (!previous) {
-        this.activate(call, 0);
+        this.activate(created, created.startedAt);
+      } else if (!direct) {
+        created.activateBy = setTimeout(() => this.activate(created, created.startedAt + MAX_KEY_ACTIVATE_DELAY_MS), MAX_KEY_ACTIVATE_DELAY_MS);
       }
     }
     if (direct) {
-      this.activate(call, KEY_ACTIVATE_DELAY_MS);
+      this.activate(call, call.startedAt + KEY_ACTIVATE_DELAY_MS);
     }
     return { done: Promise.all([this.drain(isStale), direct ? undefined : this.distribute(call, isStale)]) };
   }
@@ -192,19 +191,32 @@ export class GroupKeyManager {
     }
   }
 
-  private activate(call: CallKeys, delay: number): void {
+  private activate(call: CallKeys, at: number): void {
     if (call.activated || this.call !== call) {
       return;
     }
     call.activated = true;
-    this.deps.sink.setSendKey(call.index, call.key.slice(), this.deps.now() + delay);
+    this.clearActivation(call);
+    this.deps.sink.setSendKey(call.index, call.key.slice(), at);
+  }
+
+  private activateAfterSealing(call: CallKeys): void {
+    const earliest = call.startedAt + KEY_ACTIVATE_DELAY_MS;
+    const latest = call.startedAt + MAX_KEY_ACTIVATE_DELAY_MS;
+    this.activate(call, Math.min(Math.max(earliest, this.deps.now() + KEY_DELIVERY_MARGIN_MS), latest));
+  }
+
+  private clearActivation(call: CallKeys): void {
+    if (call.activateBy !== null) {
+      clearTimeout(call.activateBy);
+      call.activateBy = null;
+    }
   }
 
   private async distribute(call: CallKeys, isStale: IsStale): Promise<void> {
     const current = () => !isStale() && this.call === call && !call.direct;
     const recipients = [...call.pending].filter((to) => !call.sealing.has(to));
     const key = call.key.slice();
-    const cap = setTimeout(() => this.activate(call, KEY_ACTIVATE_DELAY_MS), MAX_KEY_ACTIVATE_WAIT_MS);
     let unavailable = false;
     try {
       await Promise.all(
@@ -229,14 +241,13 @@ export class GroupKeyManager {
         }),
       );
     } finally {
-      clearTimeout(cap);
       key.fill(0);
     }
     if (isStale()) {
       return;
     }
     if (call.sealing.size === 0) {
-      this.activate(call, KEY_ACTIVATE_DELAY_MS);
+      this.activateAfterSealing(call);
     }
     if (unavailable && current()) {
       this.scheduleRetry();
@@ -290,9 +301,33 @@ export class GroupKeyManager {
     }
     if (content) {
       this.feed(call, payload.from, content);
-    } else if (!call.rejected.has(payload.from)) {
-      call.rejected.add(payload.from);
-      this.deps.onUntrusted(payload.from);
+    } else {
+      this.reject(call, payload.from);
+    }
+  }
+
+  private reject(call: CallKeys, senderId: string): void {
+    if (!call.rejected.has(senderId)) {
+      call.rejected.add(senderId);
+      this.deps.onUntrusted(senderId);
+    }
+  }
+
+  private giveUp(): void {
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    for (const to of [...call.pending]) {
+      if (!call.sealing.has(to)) {
+        call.pending.delete(to);
+        this.deps.onUntrusted(to);
+      }
+    }
+    const unopened = this.buffered.filter((payload) => payload.callId === call.callId && payload.epoch === call.epoch);
+    this.buffered = this.buffered.filter((payload) => !unopened.includes(payload));
+    for (const { from } of unopened) {
+      this.reject(call, from);
     }
   }
 
@@ -300,7 +335,11 @@ export class GroupKeyManager {
     if (this.retryTimer !== null) {
       return;
     }
-    const delay = KEY_RETRY_MS[Math.min(this.retryAttempt, KEY_RETRY_MS.length - 1)]!;
+    if (this.retryAttempt >= KEY_RETRY_MS.length) {
+      this.giveUp();
+      return;
+    }
+    const delay = KEY_RETRY_MS[this.retryAttempt]!;
     this.retryAttempt += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;

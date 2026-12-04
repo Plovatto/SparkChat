@@ -43,7 +43,8 @@ function closeDirect({ direct }: TopologyInputs): TopologyAction[] {
 }
 
 function leaveDirect(input: TopologyInputs, route: MediaRoute): TopologyAction[] {
-  if (route !== 'sfu' || input.direct !== 'connected') {
+  const peerStayed = input.directPeer !== null && input.others.includes(input.directPeer);
+  if (route !== 'sfu' || input.direct !== 'connected' || !peerStayed) {
     return closeDirect(input);
   }
   return input.directLingerExpired ? closeDirect(input) : [{ type: 'linger-direct' }];

@@ -119,11 +119,12 @@ export class SfuRoute {
     this.restartToken += 1;
     const token = this.restartToken;
     const settle = (ok: boolean) => {
-      if (token !== this.restartToken || !this.restarting) {
+      if (token !== this.restartToken || (!ok && !this.restarting)) {
         return;
       }
       this.clearWatchdog();
       if (ok) {
+        this.clearRetry();
         this.restarted();
       } else {
         this.restartFailed(urgent);
@@ -210,7 +211,9 @@ export class SfuRoute {
       return;
     }
     this.attempt = 0;
-    this.status = 'connecting';
+    if (this.status !== 'connected') {
+      this.status = 'connecting';
+    }
     this.encodingKey = null;
     this.hooks.onRestarted();
     void this.openMedia().catch(() => this.setStatus('failed'));

@@ -1,4 +1,4 @@
-import { lookupContactKey } from '@lib/e2ee';
+import { lookupContactTrust } from '@lib/e2ee';
 import { isAssistantRoom } from '@features/chat/utils/assistant';
 import type { AppSocket, RoomSummary } from '@lib/socket';
 import type { ResolvedPeer } from './call-controller';
@@ -15,9 +15,12 @@ export function isPrivateRoomWith(rooms: RoomSummary[], roomId: string, selfId: 
 export type PeerLookup = ResolvedPeer | { error: 'unavailable' };
 
 export async function lookupPinnedPeer(socket: AppSocket, userId: string): Promise<PeerLookup> {
-  const trust = await lookupContactKey(socket, userId);
-  if (!trust) {
+  const trust = await lookupContactTrust(socket, userId);
+  if (trust === 'unavailable') {
     return { error: 'unavailable' };
+  }
+  if (!trust) {
+    return { error: 'unverifiable' };
   }
   if (trust.status === 'changed') {
     return { error: 'key-changed' };

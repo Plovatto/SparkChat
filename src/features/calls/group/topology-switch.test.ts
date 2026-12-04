@@ -82,6 +82,7 @@ describe('planTopology with an sfu topology', () => {
     expect(planTopology(moved)).toEqual([{ type: 'linger-direct' }]);
     expect(planTopology({ ...moved, directLingerExpired: true })).toEqual([{ type: 'close-direct' }]);
     expect(planTopology({ ...moved, direct: 'failed' })).toEqual([{ type: 'close-direct' }]);
+    expect(planTopology({ ...moved, others: ['carol', 'dave'], liveOthers: ['carol', 'dave'] })).toEqual([{ type: 'close-direct' }]);
     expect(DIRECT_LINGER_MS).toBe(3_000);
   });
 
