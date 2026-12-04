@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { keepAudioContextRunning, trackedContextCount, type ResumableContext } from './audio-keepalive';
+import { CONTEXT_WATCH_MS, keepAudioContextRunning, trackedContextCount, watchContextHealth, type ClockedContext, type ResumableContext } from './audio-keepalive';
 import type { ResumeSource } from './page-resume';
 
 class Target extends EventTarget {
@@ -90,5 +90,111 @@ describe('keepAudioContextRunning', () => {
     expect(trackedContextCount()).toBe(0);
     doc.dispatchEvent(new Event('visibilitychange'));
     expect(context.resume).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('watchContextHealth', () => {
+  function clocked(state: string) {
+    const context = { state, currentTime: 0, resume: vi.fn(() => Promise.resolve()) } satisfies ClockedContext;
+    let now = 0;
+    let tick: () => void = () => undefined;
+    let cleared = 0;
+    const changes: boolean[] = [];
+    const stop = watchContextHealth(context, {
+      stallMs: 1_500,
+      recoverMs: 3_000,
+      onChange: (healthy) => void changes.push(healthy),
+      now: () => now,
+      setInterval: (handler) => {
+        tick = handler;
+        return 0 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearInterval: () => void (cleared += 1),
+    });
+    const advance = (ms: number, clockRate = 1) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += CONTEXT_WATCH_MS) {
+        now += CONTEXT_WATCH_MS;
+        context.currentTime += (CONTEXT_WATCH_MS / 1000) * clockRate;
+        tick();
+      }
+    };
+    return { context, changes, advance, stop, cleared: () => cleared };
+  }
+
+  it('reports a suspended context once it stays halted past the stall time and keeps retrying to resume it', () => {
+    const watch = clocked('suspended');
+    watch.advance(1_250);
+    expect(watch.changes).toEqual([]);
+    watch.advance(250);
+    expect(watch.changes).toEqual([false]);
+    expect(watch.context.resume).toHaveBeenCalledTimes(6);
+    watch.advance(1_000);
+    expect(watch.changes).toEqual([false]);
+  });
+
+  it('treats a running context whose clock stopped as stalled', () => {
+    const watch = clocked('running');
+    watch.advance(1_000);
+    watch.advance(1_500, 0);
+    expect(watch.changes).toEqual([false]);
+    expect(watch.context.resume).not.toHaveBeenCalled();
+  });
+
+  it('reports the recovery only after the context runs steadily for the recovery time', () => {
+    const watch = clocked('suspended');
+    watch.advance(1_500);
+    watch.context.state = 'running';
+    watch.advance(2_000);
+    watch.context.state = 'suspended';
+    watch.advance(250);
+    watch.context.state = 'running';
+    watch.advance(3_000);
+    expect(watch.changes).toEqual([false]);
+    watch.advance(250);
+    expect(watch.changes).toEqual([false, true]);
+  });
+
+  it('waits for the audio clock to start before judging it', () => {
+    const watch = clocked('running');
+    watch.advance(2_000, 0);
+    expect(watch.changes).toEqual([]);
+    watch.advance(2_500, 0);
+    expect(watch.changes).toEqual([false]);
+  });
+
+  it('doubles the recovery time after each stall and resets it after a long healthy stretch', () => {
+    const watch = clocked('suspended');
+    const halt = () => {
+      watch.context.state = 'suspended';
+      watch.advance(1_500);
+    };
+    const run = (ms: number) => {
+      watch.context.state = 'running';
+      watch.advance(ms);
+    };
+    halt();
+    run(3_250);
+    expect(watch.changes).toEqual([false, true]);
+    halt();
+    run(6_000);
+    expect(watch.changes).toEqual([false, true, false]);
+    run(250);
+    expect(watch.changes).toEqual([false, true, false, true]);
+    run(120_000);
+    halt();
+    run(3_250);
+    expect(watch.changes).toEqual([false, true, false, true, false, true]);
+  });
+
+  it('ignores short hiccups and stops on release', () => {
+    const watch = clocked('running');
+    watch.context.state = 'interrupted';
+    watch.advance(1_000);
+    watch.context.state = 'running';
+    watch.advance(500);
+    watch.stop();
+    watch.stop();
+    expect(watch.changes).toEqual([]);
+    expect(watch.cleared()).toBe(1);
   });
 });

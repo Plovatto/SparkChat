@@ -1,3 +1,4 @@
+import { keepAudioContextRunning, watchContextHealth } from './audio-keepalive';
 import { DENOISE_SAMPLE_RATE } from './denoise-frames';
 import { prepareDenoiser, type DenoiseContextLike, type DenoiseFactory, type DenoiseNodeLike } from './denoiser';
 
@@ -7,6 +8,8 @@ export const MIC_VOLUME_MAX = 2;
 export const HIGHPASS_HZ = 80;
 export const GAIN_SMOOTHING_S = 0.05;
 export const OUTPUT_TRIM_DB = -1.2;
+export const VOICE_STALL_MS = 1_500;
+export const VOICE_RECOVER_MS = 3_000;
 
 export const COMPRESSOR = { threshold: -26, knee: 12, ratio: 3.5, attack: 0.003, release: 0.25 } as const;
 export const LIMITER = { threshold: -2, knee: 0, ratio: 20, attack: 0.001, release: 0.1 } as const;
@@ -66,6 +69,7 @@ export interface VoiceLeveler {
   setVolume: (volume: number) => void;
   setMuted: (muted: boolean) => void;
   setLight: (light: boolean) => void;
+  onTrackChange?: (listener: (track: MediaStreamTrack) => void) => () => void;
   close: () => void;
 }
 
@@ -74,6 +78,7 @@ export interface VoiceLevelerDeps {
   createStream: (tracks: MediaStreamTrack[]) => MediaStream;
   denoise: () => boolean;
   prepareDenoiser: (context: VoiceContextLike) => Promise<DenoiseFactory | null>;
+  watchHealth: (context: VoiceContextLike, onChange: (healthy: boolean) => void) => () => void;
 }
 
 export function dbToGain(db: number): number {
@@ -94,10 +99,10 @@ function browserContext(): VoiceContextLike | null {
     return null;
   }
   try {
-    return new Context({ latencyHint: 'interactive', sampleRate: DENOISE_SAMPLE_RATE }) as unknown as VoiceContextLike;
+    return new Context({ latencyHint: 'balanced', sampleRate: DENOISE_SAMPLE_RATE }) as unknown as VoiceContextLike;
   } catch {
     try {
-      return new Context({ latencyHint: 'interactive' }) as unknown as VoiceContextLike;
+      return new Context({ latencyHint: 'balanced' }) as unknown as VoiceContextLike;
     } catch {
       return null;
     }
@@ -147,6 +152,7 @@ const defaultDeps: VoiceLevelerDeps = {
   createStream: (tracks) => new MediaStream(tracks),
   denoise: () => false,
   prepareDenoiser: (context) => prepareDenoiser(context),
+  watchHealth: (context, onChange) => watchContextHealth(context, { stallMs: VOICE_STALL_MS, recoverMs: VOICE_RECOVER_MS, onChange }),
 };
 
 export async function setBrowserNoiseSuppression(track: MediaStreamTrack, on: boolean): Promise<boolean> {
@@ -336,16 +342,32 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
       }
       syncDenoise();
     };
-    const onState = () => {
-      if (!closed && (context.state === 'suspended' || context.state === 'interrupted')) {
-        void context.resume?.().catch(() => undefined);
+    let stalled = false;
+    const listeners = new Set<(track: MediaStreamTrack) => void>();
+    const active = () => (stalled ? current : output);
+    const onHealth = (healthy: boolean) => {
+      if (closed || stalled === !healthy) {
+        return;
+      }
+      stalled = !healthy;
+      if (stalled && resolved.denoise()) {
+        handOffToBrowser();
+      } else if (!stalled && !light) {
+        takeBack();
+      }
+      const track = active();
+      for (const listener of listeners) {
+        listener(track);
       }
     };
-    context.addEventListener?.('statechange', onState);
+    const releaseContext = keepAudioContextRunning(context);
+    const stopWatching = resolved.watchHealth(context, onHealth);
     return {
-      track: output,
+      get track() {
+        return active();
+      },
       processed: true,
-      sendStream: (base) => resolved.createStream([output, ...base.getVideoTracks()]),
+      sendStream: (base) => resolved.createStream([active(), ...base.getVideoTracks()]),
       setInput: (track) => {
         if (closed) {
           return output;
@@ -358,10 +380,10 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
         handedOff = false;
         browserSuppressing = false;
         syncDenoise();
-        if (light && resolved.denoise()) {
+        if ((light || stalled) && resolved.denoise()) {
           handOffToBrowser();
         }
-        return output;
+        return active();
       },
       setVolume: (next) => {
         if (closed) {
@@ -377,13 +399,19 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
       setMuted: (muted) => {
         output.enabled = !muted;
       },
+      onTrackChange: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
       setLight: (next) => {
         if (closed || next === light) {
           return;
         }
         light = next;
         if (!light) {
-          takeBack();
+          if (!stalled) {
+            takeBack();
+          }
         } else if (resolved.denoise()) {
           handOffToBrowser();
         }
@@ -393,7 +421,9 @@ export function createVoiceLeveler(input: MediaStreamTrack, volume: number, deps
           return;
         }
         closed = true;
-        context.removeEventListener?.('statechange', onState);
+        stopWatching();
+        releaseContext();
+        listeners.clear();
         dropDenoiser();
         for (const node of [source, highpass, compressor, makeup, limiter, trim, destination]) {
           disconnect(node);

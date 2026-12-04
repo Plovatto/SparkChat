@@ -103,6 +103,32 @@ describe('createPlaybackBoost', () => {
     expect(element).toMatchObject({ srcObject: null, playing: false });
   });
 
+  it('reports when the boost context stalls and recovers until it stops', () => {
+    const fake = fakeContext();
+    let report: (healthy: boolean) => void = () => undefined;
+    let watching = 0;
+    const watchHealth = (_context: PlaybackContextLike, onChange: (healthy: boolean) => void) => {
+      report = onChange;
+      watching += 1;
+      return () => void (watching -= 1);
+    };
+    const boost = createPlaybackBoost(remote, 1.5, { createContext: () => fake.context, createKeepAlive: () => null, watchHealth });
+    const seen: boolean[] = [];
+    const unsubscribe = boost?.onHealthChange((healthy) => void seen.push(healthy));
+    const other: boolean[] = [];
+    boost?.onHealthChange((healthy) => void other.push(healthy));
+
+    report(false);
+    unsubscribe?.();
+    report(true);
+    boost?.stop();
+    report(false);
+
+    expect(seen).toEqual([false]);
+    expect(other).toEqual([false, true]);
+    expect(watching).toBe(0);
+  });
+
   it('declines to boost without WebAudio or a running context', () => {
     expect(createPlaybackBoost(remote, 1.5, { createContext: () => null })).toBeNull();
     const fake = fakeContext('suspended');

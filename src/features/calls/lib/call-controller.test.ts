@@ -1066,6 +1066,7 @@ interface FakeLeveler extends VoiceLeveler {
   mutes: boolean[];
   lights: boolean[];
   closed: number;
+  trackListeners: Array<(track: MediaStreamTrack) => void>;
 }
 
 function micMedia() {
@@ -1083,7 +1084,15 @@ function micMedia() {
 
 function fakeLeveler(processed: boolean): FakeLeveler {
   const output = { kind: 'audio', id: 'leveled', enabled: true } as unknown as MediaStreamTrack;
-  const sendStream = { id: 'send', getAudioTracks: () => [output] } as unknown as MediaStream;
+  const sent: MediaStreamTrack[] = [output];
+  const sendStream = {
+    id: 'send',
+    getTracks: () => [...sent],
+    getAudioTracks: () => [...sent],
+    getVideoTracks: () => [],
+    addTrack: (track: MediaStreamTrack) => void sent.push(track),
+    removeTrack: (track: MediaStreamTrack) => void sent.splice(sent.indexOf(track), 1),
+  } as unknown as MediaStream;
   const leveler: FakeLeveler = {
     track: output,
     processed,
@@ -1100,6 +1109,11 @@ function fakeLeveler(processed: boolean): FakeLeveler {
     setVolume: (volume) => void leveler.volumes.push(volume),
     setMuted: (muted) => void leveler.mutes.push(muted),
     setLight: (light) => void leveler.lights.push(light),
+    trackListeners: [],
+    onTrackChange: (listener) => {
+      leveler.trackListeners.push(listener);
+      return () => undefined;
+    },
     close: () => void (leveler.closed += 1),
   };
   return leveler;
@@ -2335,6 +2349,65 @@ describe('voice leveling', () => {
 
     w.a.controller.hangup();
     expect(w.a.controller.getSnapshot().voiceTrack).toBeNull();
+  });
+
+  it('sends the raw microphone while the leveling graph is stalled and the leveled voice again after it recovers', async () => {
+    const { w, media, levelers, sentTracks } = await leveledCall();
+    const raw = media.mic as unknown as MediaStreamTrack;
+
+    levelers[0]!.trackListeners.forEach((listener) => listener(raw));
+    await Promise.resolve();
+    expect(sentTracks).toEqual([raw]);
+    expect(w.a.controller.getSnapshot().voiceTrack).toBe(raw);
+
+    levelers[0]!.trackListeners.forEach((listener) => listener(levelers[0]!.track));
+    await Promise.resolve();
+    expect(sentTracks).toEqual([raw, levelers[0]!.track]);
+    expect(w.a.controller.getSnapshot().voiceTrack).toBe(levelers[0]!.track);
+
+    w.a.controller.hangup();
+    levelers[0]!.trackListeners.forEach((listener) => listener(raw));
+    expect(sentTracks).toHaveLength(2);
+  });
+
+  it('hands the peer the raw microphone when the graph stalls before the local tracks are attached', async () => {
+    const media = micMedia();
+    const levelers: FakeLeveler[] = [];
+    const sentTracks: unknown[] = [];
+    const raw = media.mic as unknown as MediaStreamTrack;
+    const w = await world({
+      alice: {
+        acquireMedia: () => Promise.resolve({ stream: media.stream, cameraFailed: false }),
+        createVoiceLeveler: () => {
+          const leveler = fakeLeveler(true);
+          levelers.push(leveler);
+          return leveler;
+        },
+        createPeerSession: (options) => {
+          levelers[0]!.trackListeners.forEach((listener) => listener(raw));
+          const peer = new FakePeer(options);
+          peer.setAudioTrack = (track?: MediaStreamTrack) => {
+            sentTracks.push(track);
+            return Promise.resolve();
+          };
+          w.a.peers.push(peer);
+          return peer;
+        },
+      },
+    });
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+
+    expect(sentTracks).toEqual([]);
+    expect(peer.options.localStream?.getAudioTracks()).toEqual([raw]);
+    expect(raw.enabled).toBe(true);
+    w.a.controller.toggleMute();
+    expect(peer.options.localStream?.getAudioTracks()[0]?.enabled).toBe(false);
+
+    levelers[0]!.trackListeners.forEach((listener) => listener(levelers[0]!.track));
+    expect(peer.options.localStream?.getAudioTracks()).toEqual([levelers[0]!.track]);
+    expect(levelers[0]!.track.enabled).toBe(false);
+    expect(sentTracks).toEqual([levelers[0]!.track]);
   });
 
   it('has no leveled voice when the leveler cannot process audio', async () => {

@@ -15,14 +15,19 @@ export function useVoicePlayback(ref: RefObject<HTMLAudioElement | null>, stream
     }
     const boost = stream && plan.boosted ? createPlaybackBoost(stream, gainRef.current) : null;
     boostRef.current = boost;
-    const source = boost ? boost.stream : stream;
-    if (element.srcObject !== source) {
-      element.srcObject = source;
-    }
-    if (source) {
-      autoplay.play(element);
-    }
+    const play = (healthy: boolean) => {
+      const source = boost && healthy ? boost.stream : stream;
+      if (element.srcObject !== source) {
+        element.srcObject = source;
+      }
+      if (source) {
+        autoplay.play(element);
+      }
+    };
+    play(true);
+    const stopHealth = boost?.onHealthChange(play);
     return () => {
+      stopHealth?.();
       boostRef.current = null;
       boost?.stop();
     };

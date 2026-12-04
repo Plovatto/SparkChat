@@ -394,6 +394,7 @@ export class CallController {
   private retriedHangups = new Set<string>();
   private lastHangupCallId: string | null = null;
   private voice: VoiceLeveler | null = null;
+  private voiceSendStream: MediaStream | null = null;
   private deviceChain: Promise<void> = Promise.resolve();
   private cameraEpoch = 0;
   private readonly watchedCameras = new WeakSet<MediaStreamTrack>();
@@ -1030,13 +1031,40 @@ export class CallController {
     }
     voice.setMuted(this.snapshot.muted);
     this.voice = voice;
+    const sent = voice.sendStream(stream);
+    this.voiceSendStream = sent;
+    voice.onTrackChange?.((track) => {
+      if (this.voice !== voice) {
+        return;
+      }
+      track.enabled = !this.snapshot.muted;
+      this.syncSentVoiceTrack(track);
+      this.update({ voiceTrack: track });
+      void this.session?.peerSession?.setAudioTrack(track).catch(() => undefined);
+    });
     this.update({ voiceTrack: voice.track });
-    return voice.sendStream(stream);
+    return sent;
+  }
+
+  private syncSentVoiceTrack(track: MediaStreamTrack): void {
+    const sent = this.voiceSendStream;
+    if (!sent) {
+      return;
+    }
+    for (const old of sent.getAudioTracks()) {
+      if (old !== track) {
+        sent.removeTrack(old);
+      }
+    }
+    if (!sent.getAudioTracks().includes(track)) {
+      sent.addTrack(track);
+    }
   }
 
   private releaseVoice(): void {
     this.voice?.close();
     this.voice = null;
+    this.voiceSendStream = null;
     this.voiceLight = false;
     if (this.snapshot.voiceTrack) {
       this.update({ voiceTrack: null });
@@ -1408,6 +1436,9 @@ export class CallController {
     try {
       const leveled = voice ? voice.setInput(track) : track;
       await peer.setAudioTrack(leveled);
+      if (voice && this.voice === voice) {
+        this.syncSentVoiceTrack(leveled);
+      }
     } catch {
       track.stop();
       const restore = previous.find((old) => old.readyState !== 'ended');
