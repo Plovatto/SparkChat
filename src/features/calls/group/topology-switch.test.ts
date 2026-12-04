@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SFU_CUTOVER_TIMEOUT_MS, planTopology, type TopologyInputs } from './topology-switch';
+import { DIRECT_LINGER_MS, SFU_CUTOVER_TIMEOUT_MS, planTopology, type TopologyInputs } from './topology-switch';
 
 function at(overrides: Partial<TopologyInputs> = {}): TopologyInputs {
   return {
@@ -13,6 +13,7 @@ function at(overrides: Partial<TopologyInputs> = {}): TopologyInputs {
     route: null,
     readySent: null,
     cutoverExpired: false,
+    directLingerExpired: false,
     ...overrides,
   };
 }
@@ -73,7 +74,16 @@ describe('planTopology with an sfu topology', () => {
     expect(planTopology(upgrading({ sfu: 'none' }))).toEqual([{ type: 'open-sfu' }]);
     expect(planTopology(upgrading({ sfu: 'connected' }))).toEqual([{ type: 'arm-cutover' }]);
     expect(planTopology(upgrading({ sfu: 'connected', sfuMediaFrom: new Set(['bob']) })))
-      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'close-direct' }, { type: 'ready', topology: 'sfu' }]);
+      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'linger-direct' }, { type: 'ready', topology: 'sfu' }]);
+  });
+
+  it('keeps the direct link for a moment after moving to the sfu so the peer can follow', () => {
+    const moved = upgrading({ sfu: 'connected', route: 'sfu', readySent: 'sfu', sfuMediaFrom: new Set(['bob']) });
+    expect(planTopology(moved)).toEqual([{ type: 'linger-direct' }]);
+    expect(planTopology({ ...moved, directLingerExpired: true })).toEqual([{ type: 'close-direct' }]);
+    expect(planTopology({ ...moved, direct: 'failed' })).toEqual([{ type: 'close-direct' }]);
+    expect(planTopology({ ...moved, others: ['carol', 'dave'], liveOthers: ['carol', 'dave'] })).toEqual([{ type: 'close-direct' }]);
+    expect(DIRECT_LINGER_MS).toBe(3_000);
   });
 
   it('does not cut over on media from somebody other than the direct peer', () => {
@@ -90,13 +100,13 @@ describe('planTopology with an sfu topology', () => {
 
   it('cuts over after the timeout even without SFU media', () => {
     expect(planTopology(upgrading({ sfu: 'connected', cutoverExpired: true })))
-      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'close-direct' }, { type: 'ready', topology: 'sfu' }]);
+      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'linger-direct' }, { type: 'ready', topology: 'sfu' }]);
     expect(SFU_CUTOVER_TIMEOUT_MS).toBe(10_000);
   });
 
   it('does not report ready twice during a cutover', () => {
     expect(planTopology(upgrading({ sfu: 'connected', cutoverExpired: true, readySent: 'sfu' })))
-      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'close-direct' }]);
+      .toEqual([{ type: 'route', route: 'sfu' }, { type: 'linger-direct' }]);
   });
 
   it('routes the sfu and reports ready once when there is no direct link', () => {

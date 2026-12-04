@@ -16,6 +16,7 @@ import { createFrameTransformer, handleWorkerMessage, type EncodedFrameLike, typ
 import { KEY_ACTIVATE_DELAY_MS } from './group-keys';
 import { createGroupMediaEngine, groupCallSupport, GroupCallController } from './index';
 import { SfuSession } from './sfu-session';
+import { DIRECT_LINGER_MS } from './topology-switch';
 
 const NAMES = ['alice', 'bob', 'carol'] as const;
 const ROOM = 'room-1';
@@ -156,6 +157,7 @@ function createClient(userId: string, options: { held?: boolean } = {}): Client 
       return Promise.resolve({ stream: fakeStream(fakeTrack('audio'), ...(kind === 'video' ? [fakeTrack('video')] : [])), cameraFailed: false });
     },
     acquireCamera: () => Promise.resolve(fakeTrack('video')),
+    acquireMicrophone: () => Promise.resolve(fakeTrack('audio')),
     acquireScreen: () => Promise.resolve(fakeStream(fakeTrack('video'))),
     applyShareConstraints: () => Promise.resolve(),
     stopMedia: (stream: MediaStream | null) => stream?.getTracks().forEach((track) => track.stop()),
@@ -388,6 +390,7 @@ describe('group call media end to end', () => {
 describe('group call direct route end to end', () => {
   it('returns to a direct link once two remain, asking the controller for the ice servers', async () => {
     const { alice, bob, carol } = await threeClients();
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
 
     const asked = server.iceRequests.length;
 
@@ -416,7 +419,7 @@ describe('group call direct route end to end', () => {
     expect([alice, bob].map((client) => snapshot(client).phase)).toEqual(['active', 'active']);
   });
 
-  it('has the direct peer give up its relay credentials when the heartbeat reports a direct route', async () => {
+  it('reports a direct route in the heartbeat and keeps its relay credentials for a later ice restart', async () => {
     const [alice, bob] = [createClient('alice'), createClient('bob')] as [Client, Client];
     await startCall(alice);
     await joinCall(bob, alice);
@@ -430,7 +433,7 @@ describe('group call direct route end to end', () => {
 
     expect(server.heartbeats.filter((beat) => 'relayed' in beat).map((beat) => beat.relayed)).toEqual([false]);
     expect(server.relayRevocations).toContain('alice');
-    expect(peer.dropped).toBe(1);
+    expect(peer.dropped).toBe(0);
   });
 });
 

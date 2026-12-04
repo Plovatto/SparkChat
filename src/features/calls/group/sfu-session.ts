@@ -1,10 +1,10 @@
 import { ApiError, toApiError } from '@lib/api/api-error';
 import type { SfuApi, SfuNegotiation, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
 import { FALLBACK_STUN } from '../lib/call-controller';
-import { DISCONNECTED_RESTART_DELAY_MS, receiverCodecCapabilities, screenEncoding, senderParameters, setTunedLocalDescription } from '../lib/peer-session';
+import { receiverCodecCapabilities, screenEncoding, senderParameters, setTunedLocalDescription } from '../lib/peer-session';
 import type { FrameMediaKind } from './frame-cipher';
 import type { FrameCrypto } from './frame-crypto';
-import type { OpenPull, PullKey } from './pull-planner';
+import type { OpenPull, PullItem, PullKey } from './pull-planner';
 import { createSerialQueue } from './serial-queue';
 import { opusOnly, stripAudioLevel, vp8Only } from './sfu-sdp';
 import { AUDIO_SENDER_CAP, CAMERA_PRIORITY, SCREEN_PRIORITY, SMALL_CALL_MAX, cameraEncodings, type CameraEncoding } from './simulcast-layers';
@@ -27,8 +27,6 @@ export interface SfuSessionOptions {
   onStatus: (status: LinkStatus) => void;
 }
 
-type PullItem = PullKey & { layer?: SimulcastLayer };
-
 interface PullResult {
   opened: OpenPull[];
   missing: PullKey[];
@@ -48,6 +46,8 @@ type HeaderExtensionControls = {
   getHeaderExtensionsToNegotiate?: () => HeaderExtensions;
   setHeaderExtensionsToNegotiate?: (extensions: HeaderExtensions) => void;
 };
+
+export const SFU_DISCONNECTED_GRACE_MS = 7_000;
 
 const AUDIO_LEVEL_URI = 'urn:ietf:params:rtp-hdrext:ssrc-audio-level';
 const REPUBLISH_ORDER: readonly SfuTrackKind[] = ['audio', 'camera', 'screen'];
@@ -105,6 +105,7 @@ export class SfuSession {
   private connection: RTCPeerConnection | null = null;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private status: LinkStatus = 'none';
+  private pendingRestarts = 0;
   private closed = false;
 
   constructor(options: SfuSessionOptions) {
@@ -155,6 +156,7 @@ export class SfuSession {
       if (transceiver && transceiver.mid !== null) {
         await transceiver.sender.replaceTrack(null);
         await this.closeTracks(connection, [transceiver.mid], [transceiver]);
+        transceiver.stop();
       }
       this.published.delete(kind);
     });
@@ -219,7 +221,10 @@ export class SfuSession {
   }
 
   restart(): Promise<void> {
+    this.pendingRestarts += 1;
+    this.options.api.abort();
     return this.enqueue(async () => {
+      this.pendingRestarts -= 1;
       this.requireOpen();
       await this.openServerSession();
       this.disconnect();
@@ -247,6 +252,7 @@ export class SfuSession {
 
   close(): void {
     this.closed = true;
+    this.options.api.abort();
     this.disconnect();
     this.published.clear();
     this.pulls.clear();
@@ -262,7 +268,7 @@ export class SfuSession {
 
   private withConnection<T>(task: (connection: RTCPeerConnection) => Promise<T>): Promise<T> {
     return this.enqueue(() => {
-      if (!this.connection) {
+      if (!this.connection || this.pendingRestarts > 0) {
         throw sfuFailed();
       }
       return task(this.connection);
@@ -315,7 +321,7 @@ export class SfuSession {
       this.disconnectTimer ??= setTimeout(() => {
         this.disconnectTimer = null;
         this.report('failed');
-      }, DISCONNECTED_RESTART_DELAY_MS);
+      }, SFU_DISCONNECTED_GRACE_MS);
       return;
     }
     this.clearDisconnectTimer();
@@ -408,12 +414,16 @@ export class SfuSession {
   private async pullBatch(connection: RTCPeerConnection, items: PullItem[], result: PullResult): Promise<void> {
     let response: Awaited<ReturnType<SfuApi['pull']>>;
     try {
-      response = await this.whileCurrent(connection, this.options.api.pull({ tracks: items }));
+      const tracks = items.map(({ userId, kind, layer }) => ({ userId, kind, ...(layer ? { layer } : {}) }));
+      response = await this.whileCurrent(connection, this.options.api.pull({ tracks }));
     } catch (error) {
       const code = error instanceof ApiError ? error.code : undefined;
       if (code === 'groupCall.leaseUnavailable') {
         result.coverageFull = true;
         return;
+      }
+      if (code === 'groupCall.invalidState' && connection === this.connection) {
+        this.report('failed');
       }
       if (code !== 'groupCall.notFound') {
         throw error;
@@ -429,17 +439,38 @@ export class SfuSession {
       }
       return;
     }
+    const added: string[] = [];
     for (const { userId, kind, mid } of response.tracks) {
       if (mid === null) {
         result.missing.push({ userId, kind });
         continue;
       }
-      const layer = items.find((item) => item.userId === userId && item.kind === kind)?.layer ?? null;
-      const pull: OpenPull = { userId, kind, mid, layer };
+      const requested = items.find((item) => item.userId === userId && item.kind === kind);
+      const pull: OpenPull = { userId, kind, mid, layer: requested?.layer ?? null, source: requested?.source ?? null };
       this.pulls.set(mid, pull);
+      added.push(mid);
       result.opened.push({ ...pull });
     }
-    await this.rollingBack(connection, () => this.settle(connection, response));
+    try {
+      await this.rollingBack(connection, () => this.settle(connection, response));
+    } catch (error) {
+      await this.abandonPulls(connection, added);
+      throw error;
+    }
+  }
+
+  private async abandonPulls(connection: RTCPeerConnection, mids: string[]): Promise<void> {
+    if (mids.length === 0 || connection !== this.connection) {
+      return;
+    }
+    this.dropPulls(mids);
+    try {
+      await this.whileCurrent(connection, this.options.api.close({ mids }));
+    } catch {
+      if (connection === this.connection) {
+        this.report('failed');
+      }
+    }
   }
 
   private async closeTracks(connection: RTCPeerConnection, mids: string[], transceivers: RTCRtpTransceiver[], onClosed?: () => void): Promise<void> {
@@ -515,6 +546,9 @@ export class SfuSession {
   private async answer(connection: RTCPeerConnection, offer: RTCSessionDescriptionInit): Promise<void> {
     await connection.setRemoteDescription(offer);
     for (const transceiver of connection.getTransceivers()) {
+      if (transceiver.direction === 'stopped') {
+        continue;
+      }
       if (transceiver.mid !== null && this.pulls.has(transceiver.mid)) {
         transceiver.direction = 'recvonly';
       } else if (transceiver.sender.track === null) {

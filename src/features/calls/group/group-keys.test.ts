@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupKeyContent } from '@lib/e2ee/group-call-crypto';
 import type { GroupCallKeyPayload } from '@lib/socket/socket-events';
 import type { FrameKeySink } from './frame-crypto';
 import type { GroupCallServerState, GroupParticipant } from './group-call-state';
-import { GroupKeyManager, KEY_ACTIVATE_DELAY_MS, MAX_BUFFERED_KEY_ENVELOPES, type GroupKeysDeps } from './group-keys';
+import { GroupKeyManager, KEY_ACTIVATE_DELAY_MS, KEY_RETRY_MS, MAX_BUFFERED_KEY_ENVELOPES, MAX_KEY_ACTIVATE_DELAY_MS, type GroupKeysDeps } from './group-keys';
 
 const CALL_ID = 'call-one';
 const OTHER = 'call-two';
@@ -105,21 +105,76 @@ beforeEach(() => {
   keys = build();
 });
 
+afterEach(() => {
+  keys.reset();
+  vi.useRealTimers();
+});
+
 const envelope = (to: string, epoch: number) => ({ to, envelope: `sealed:${to}:${epoch}` });
+const single = (to: string, epoch: number) => ({ callId: CALL_ID, epoch, envelopes: [envelope(to, epoch)] });
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 describe('group key manager', () => {
-  it('creates a key per epoch, activates it after 1 s on a bump and sends one batch', async () => {
+  it('creates a key per epoch, sends one envelope per recipient and activates a new key 1 s after sending it', async () => {
     await keys.applyState(state({ epoch: 3 }));
 
     expect(sink.sendKeys).toEqual([[START, keyOf(1), NOW]]);
-    expect(sent).toEqual([{ callId: CALL_ID, epoch: 3, envelopes: [envelope('bob', 3), envelope('carol', 3)] }]);
+    expect(sent).toEqual([single('bob', 3), single('carol', 3)]);
     expect(sealedKeys).toEqual([keyOf(1), keyOf(1)]);
 
     await keys.applyState(state({ epoch: 4, participants: [me, bob] }));
 
     expect(sink.sendKeys[1]).toEqual([START + 1, keyOf(2), NOW + KEY_ACTIVATE_DELAY_MS]);
-    expect(sent[1]).toEqual({ callId: CALL_ID, epoch: 4, envelopes: [envelope('bob', 4)] });
+    expect(sent[2]).toEqual(single('bob', 4));
     expect(sink.forgotten).toEqual(['carol']);
+  });
+
+  it('sends each envelope as soon as it is sealed and switches keys only after the new one went out', async () => {
+    const slow = deferred<string | null>();
+    let rekeying = false;
+    keys = build({ seal: (to, epoch) => (rekeying && to === 'carol' ? slow.promise : Promise.resolve(`sealed:${to}:${epoch}`)) });
+    await keys.applyState(state());
+    rekeying = true;
+    sink.sendKeys.length = 0;
+    sent.length = 0;
+
+    const rekey = keys.applyState(state({ epoch: 2 }));
+    await vi.waitFor(() => expect(sent).toEqual([single('bob', 2)]));
+    expect(sink.sendKeys).toEqual([]);
+
+    slow.resolve('sealed:carol:2');
+    await rekey;
+
+    expect(sent).toEqual([single('bob', 2), single('carol', 2)]);
+    expect(sink.sendKeys).toEqual([[START + 1, keyOf(2), NOW + KEY_ACTIVATE_DELAY_MS]]);
+  });
+
+  it('switches keys anyway when a seal hangs, so a leaver is not kept on the old key', async () => {
+    vi.useFakeTimers();
+    const hanging = deferred<string | null>();
+    let rekeying = false;
+    keys = build({ seal: (to, epoch) => (rekeying && to === 'carol' ? hanging.promise : Promise.resolve(`sealed:${to}:${epoch}`)) });
+    await keys.applyState(state());
+    rekeying = true;
+    sink.sendKeys.length = 0;
+
+    const rekey = keys.applyState(state({ epoch: 2, participants: [me, carol] }));
+    await vi.advanceTimersByTimeAsync(MAX_KEY_ACTIVATE_DELAY_MS - 1);
+    expect(sink.sendKeys).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(sink.sendKeys).toEqual([[START + 1, keyOf(2), NOW + MAX_KEY_ACTIVATE_DELAY_MS]]);
+    hanging.resolve(null);
+    await rekey;
+    expect(sink.sendKeys).toHaveLength(1);
+    expect(untrusted).toEqual(['carol']);
   });
 
   it('wraps the key index after 255', async () => {
@@ -137,7 +192,7 @@ describe('group key manager', () => {
     await keys.applyState(state({ epoch: 2, participants: [me] }));
 
     expect(sink.sendKeys).toHaveLength(1);
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
     expect(sink.forgotten).toEqual([]);
   });
 
@@ -238,7 +293,7 @@ describe('group key manager', () => {
 
     await keys.applyState(state({ epoch: 2 }));
 
-    expect(sent).toHaveLength(1);
+    expect(sent).toEqual([single('bob', 2), single('carol', 2)]);
   });
 
   it('sends a held key when the topology switches within the epoch', async () => {
@@ -265,7 +320,7 @@ describe('group key manager', () => {
     expect(sent).toEqual([{ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1)] }]);
   });
 
-  it('skips a recipient whose seal rejects, still sends the others and retries on the next state', async () => {
+  it('skips a recipient whose key is unavailable without calling it untrusted and sends it on the next state', async () => {
     let failing = true;
     keys = build({
       seal: (to, epoch) =>
@@ -275,12 +330,105 @@ describe('group key manager', () => {
     await keys.applyState(state());
 
     expect(untrusted).toEqual([]);
-    expect(sent).toEqual([{ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1)] }]);
+    expect(sent).toEqual([single('bob', 1)]);
 
     failing = false;
     await keys.applyState(state());
 
-    expect(sent[1]).toEqual({ callId: CALL_ID, epoch: 1, envelopes: [envelope('bob', 1), envelope('carol', 1)] });
+    expect(sent).toEqual([single('bob', 1), single('carol', 1)]);
+  });
+
+  it('retries an unavailable recipient on the backoff schedule until it gets the key', async () => {
+    vi.useFakeTimers();
+    let failures = KEY_RETRY_MS.length;
+    const seal = vi.fn<GroupKeysDeps['seal']>((to, epoch) => {
+      if (to === 'carol' && failures > 0) {
+        failures -= 1;
+        return Promise.reject(new Error('lookup timed out'));
+      }
+      return Promise.resolve(`sealed:${to}:${epoch}`);
+    });
+    keys = build({ seal });
+
+    await keys.applyState(state());
+    for (const delay of KEY_RETRY_MS) {
+      expect(sent).toEqual([single('bob', 1)]);
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+
+    expect(sent).toEqual([single('bob', 1), single('carol', 1)]);
+    expect(seal.mock.calls.filter(([to]) => to === 'carol')).toHaveLength(KEY_RETRY_MS.length + 1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toHaveLength(2);
+    expect(untrusted).toEqual([]);
+  });
+
+  it('reports recipients and senders whose keys stay unavailable once the retries run out', async () => {
+    vi.useFakeTimers();
+    keys = build({
+      seal: (to, epoch) => (to === 'carol' ? Promise.reject(new Error('lookup timed out')) : Promise.resolve(`sealed:${to}:${epoch}`)),
+      open: () => Promise.reject(new Error('lookup timed out')),
+    });
+    await keys.applyState(state());
+    await keys.receive(payload());
+
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS.reduce((total, delay) => total + delay, 0) - 1);
+    expect(untrusted).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(untrusted.sort()).toEqual(['bob', 'carol']);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(untrusted).toHaveLength(2);
+  });
+
+  it('starts a fresh retry schedule for a transient failure that happens after an earlier give up', async () => {
+    vi.useFakeTimers();
+    let available = false;
+    keys = build({
+      seal: (to, epoch) => (to === 'carol' ? Promise.reject(new Error('lookup timed out')) : Promise.resolve(`sealed:${to}:${epoch}`)),
+      open: (incoming) => (available ? open(incoming) : Promise.reject(new Error('lookup timed out'))),
+    });
+    await keys.applyState(state());
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS.reduce((total, delay) => total + delay, 0));
+    expect(untrusted).toEqual(['carol']);
+
+    await keys.receive(payload());
+    expect(untrusted).toEqual(['carol']);
+    available = true;
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS[0]!);
+
+    expect(untrusted).toEqual(['carol']);
+    expect(sink.receiveKeys).toEqual([['bob', 9, keyOf(9)]]);
+  });
+
+  it('keeps a key payload whose sender is unavailable and opens it on the retry', async () => {
+    vi.useFakeTimers();
+    let available = false;
+    keys = build({ open: (incoming) => (available ? open(incoming) : Promise.reject(new Error('lookup timed out'))) });
+    await keys.applyState(state());
+
+    await keys.receive(payload());
+    expect(sink.receiveKeys).toEqual([]);
+    expect(untrusted).toEqual([]);
+
+    available = true;
+    await vi.advanceTimersByTimeAsync(KEY_RETRY_MS[0]!);
+
+    expect(sink.receiveKeys).toEqual([['bob', 9, keyOf(9)]]);
+  });
+
+  it('does not hold a state behind a key payload that is still opening', async () => {
+    const opening = deferred<GroupKeyContent | null>();
+    keys = build({ open: () => opening.promise });
+    await keys.applyState(state());
+
+    const received = keys.receive(payload());
+    await keys.applyState(state({ epoch: 2 }));
+
+    expect(sink.sendKeys).toHaveLength(2);
+    opening.resolve({ callId: CALL_ID, epoch: 1, from: 'bob', to: 'me', index: 9, key: keyOf(9) });
+    await received;
+    expect(sink.receiveKeys).toEqual([]);
   });
 
   it('sends nothing when there is nobody to seal for', async () => {
@@ -292,32 +440,13 @@ describe('group key manager', () => {
     expect(sent).toEqual([]);
   });
 
-  it('reseals the current key for the latest state on demand', async () => {
-    await keys.resendCurrent();
-    await keys.applyState(state({ epoch: 4 }));
-    sent.length = 0;
-
-    await keys.resendCurrent();
-
-    expect(sent).toEqual([{ callId: CALL_ID, epoch: 4, envelopes: [envelope('bob', 4), envelope('carol', 4)] }]);
-    expect(sink.sendKeys).toHaveLength(1);
-  });
-
-  it('does not resend while the call is direct', async () => {
-    await keys.applyState(state({ topology: 'direct', participants: [me, bob] }));
-
-    await keys.resendCurrent();
-
-    expect(sent).toEqual([]);
-  });
-
   it('never interleaves a key payload with a state', async () => {
     const applied = keys.applyState(state());
     const received = keys.receive(payload());
 
     await Promise.all([applied, received]);
 
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
     expect(sink.receiveKeys).toHaveLength(1);
   });
 
@@ -328,7 +457,7 @@ describe('group key manager', () => {
     await expect(keys.applyState(state())).rejects.toThrow('no entropy');
     await keys.applyState(state());
 
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
   });
 
   it('forgets everything on reset and abandons work in flight', async () => {
@@ -339,7 +468,6 @@ describe('group key manager', () => {
 
     keys.reset();
     await pending;
-    await keys.resendCurrent();
 
     expect(sent).toEqual([]);
     expect(sink.forgotten).toEqual(['bob', 'carol']);

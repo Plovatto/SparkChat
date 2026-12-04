@@ -5,6 +5,7 @@ import type {
   GroupCallKeyPayload,
   GroupCallLeftReasonWire,
   GroupCallOriginWire,
+  GroupCallSfuSourcesWire,
   GroupDegradeWire,
   GroupTopologyWire,
 } from '@lib/socket/socket-events';
@@ -36,6 +37,7 @@ export interface GroupParticipant {
   joinedAt: string;
   live: boolean;
   media: GroupMediaState | null;
+  sources?: GroupCallSfuSourcesWire;
 }
 
 export interface GroupCallServerState {
@@ -59,6 +61,22 @@ function isEpoch(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+const SOURCE_KINDS = ['audio', 'camera', 'screen'] as const;
+
+function readSources(value: unknown): GroupCallSfuSourcesWire | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const sources: GroupCallSfuSourcesWire = {};
+  for (const kind of SOURCE_KINDS) {
+    const source = value[kind];
+    if (isId(source)) {
+      sources[kind] = source;
+    }
+  }
+  return sources;
+}
+
 function readParticipant(value: unknown): GroupParticipant | null {
   if (!isRecord(value)) {
     return null;
@@ -67,7 +85,8 @@ function readParticipant(value: unknown): GroupParticipant | null {
   if (!isId(userId) || typeof joinedAt !== 'string' || typeof live !== 'boolean') {
     return null;
   }
-  return { userId, joinedAt, live, media: readGroupMediaState(media) };
+  const sources = readSources(value.sources);
+  return { userId, joinedAt, live, media: readGroupMediaState(media), ...(sources ? { sources } : {}) };
 }
 
 function readParticipants(value: unknown): GroupParticipant[] | null {

@@ -364,11 +364,18 @@ export interface GroupCallMediaStateWire extends CallMediaStateWire {
   screen?: boolean;
 }
 
+export interface GroupCallSfuSourcesWire {
+  audio?: string;
+  camera?: string;
+  screen?: string;
+}
+
 export interface GroupCallParticipantWire {
   userId: string;
   joinedAt: string;
   live: boolean;
   media?: GroupCallMediaStateWire;
+  sources?: GroupCallSfuSourcesWire;
 }
 
 export interface GroupCallStatePayload {
@@ -649,7 +656,7 @@ export interface ClientToServerEvents {
   'group-call:keys': (payload: { callId: string; epoch: number; envelopes: { to: string; envelope: string }[] }) => void;
   'group-call:topology-ready': (payload: { callId: string; topology: Exclude<GroupTopologyWire, 'to-direct'> }) => void;
   'group-call:ice-servers': (payload: { callId: string }) => void;
-  'group-call:invite': (payload: { callId: string; inviteeId: string; envelope: string; device: string }) => void;
+  'group-call:invite': (payload: { callId: string; inviteeId: string; envelope: string; device: string; clientTempId?: string }) => void;
   'group-call:candidates': (payload: { callId: string }) => void;
   'group-call:availability': () => void;
 }

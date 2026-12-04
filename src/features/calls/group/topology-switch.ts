@@ -14,6 +14,7 @@ export interface TopologyInputs {
   route: MediaRoute;
   readySent: 'direct' | 'sfu' | null;
   cutoverExpired: boolean;
+  directLingerExpired: boolean;
 }
 
 export type TopologyAction =
@@ -23,9 +24,11 @@ export type TopologyAction =
   | { type: 'close-direct' }
   | { type: 'route'; route: MediaRoute }
   | { type: 'ready'; topology: 'direct' | 'sfu' }
-  | { type: 'arm-cutover' };
+  | { type: 'arm-cutover' }
+  | { type: 'linger-direct' };
 
 export const SFU_CUTOVER_TIMEOUT_MS = 10_000;
+export const DIRECT_LINGER_MS = 3_000;
 
 function routeTo(input: TopologyInputs, route: MediaRoute): TopologyAction[] {
   return input.route === route ? [] : [{ type: 'route', route }];
@@ -37,6 +40,14 @@ function reportReady(input: TopologyInputs, topology: 'direct' | 'sfu'): Topolog
 
 function closeDirect({ direct }: TopologyInputs): TopologyAction[] {
   return direct === 'none' ? [] : [{ type: 'close-direct' }];
+}
+
+function leaveDirect(input: TopologyInputs, route: MediaRoute): TopologyAction[] {
+  const peerStayed = input.directPeer !== null && input.others.includes(input.directPeer);
+  if (route !== 'sfu' || input.direct !== 'connected' || !peerStayed) {
+    return closeDirect(input);
+  }
+  return input.directLingerExpired ? closeDirect(input) : [{ type: 'linger-direct' }];
 }
 
 function closeSfu({ sfu }: TopologyInputs): TopologyAction[] {
@@ -82,14 +93,14 @@ function planSfu(input: TopologyInputs): TopologyAction[] {
   if (!directCarriesMedia) {
     const takeover = input.sfu === 'connected' ? routeTo(input, 'sfu') : [];
     const ready = input.sfu === 'connected' ? reportReady(input, 'sfu') : [];
-    return [...opening, ...takeover, ...closeDirect(input), ...ready];
+    return [...opening, ...takeover, ...leaveDirect(input, input.route), ...ready];
   }
   if (input.sfu !== 'connected') {
     return [...opening, ...routeTo(input, 'direct')];
   }
   const peerArrived = input.directPeer !== null && input.sfuMediaFrom.has(input.directPeer);
   if (peerArrived || input.cutoverExpired) {
-    return [...routeTo(input, 'sfu'), ...closeDirect(input), ...reportReady(input, 'sfu')];
+    return [...routeTo(input, 'sfu'), ...leaveDirect(input, 'sfu'), ...reportReady(input, 'sfu')];
   }
   return [...routeTo(input, 'direct'), { type: 'arm-cutover' }];
 }

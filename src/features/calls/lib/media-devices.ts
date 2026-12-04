@@ -1,5 +1,5 @@
 import type { CallKind } from '@lib/e2ee/call-crypto';
-import { DEFAULT_AUDIO_PROCESSING, type AudioProcessing } from './call-settings';
+import { DEFAULT_AUDIO_PROCESSING, devicePrefs, getAudioProcessing, type AudioProcessing } from './call-settings';
 import { supportsAdvancedNoise } from './denoiser';
 import { isAndroidBrowser } from './platform';
 
@@ -158,6 +158,26 @@ export function acquireCameraTrack(selection: MediaSelection = {}, mobile: boole
 
 export function acquireMicrophoneTrack(selection: MediaSelection = {}, getUserMedia: GetUserMedia = browserGetUserMedia): Promise<MediaStreamTrack | null> {
   return acquireDeviceTrack((deviceId) => ({ audio: audioConstraints(deviceId, selection.audioProcessing) }), selection.audioInputId, getUserMedia);
+}
+
+export interface MediaAcquirers {
+  acquireMedia: (kind: CallKind) => Promise<LocalMedia>;
+  acquireCamera: () => Promise<MediaStreamTrack | null>;
+  acquireMicrophone: () => Promise<MediaStreamTrack | null>;
+}
+
+export function preferredMediaAcquirers(): MediaAcquirers {
+  return {
+    acquireMedia: (kind) => {
+      const prefs = devicePrefs.get();
+      return acquireLocalMedia(kind, { audioProcessing: getAudioProcessing(), audioInputId: prefs.audioInput || undefined, videoInputId: prefs.videoInput || undefined, facing: prefs.facing });
+    },
+    acquireCamera: () => {
+      const prefs = devicePrefs.get();
+      return acquireCameraTrack({ videoInputId: prefs.videoInput || undefined, facing: prefs.facing });
+    },
+    acquireMicrophone: () => acquireMicrophoneTrack({ audioInputId: devicePrefs.get().audioInput || undefined, audioProcessing: getAudioProcessing() }),
+  };
 }
 
 export function stopStream(stream: MediaStream | null): void {

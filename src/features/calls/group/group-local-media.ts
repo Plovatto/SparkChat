@@ -6,9 +6,12 @@ import type { GroupMediaState } from '../lib/media-state';
 
 export type GroupMediaFailure = 'sfu-failed' | 'media-denied';
 
+export type DeviceKind = 'audio' | 'camera';
+
 export interface LocalMediaDeps {
   acquireMedia: (kind: CallKind) => Promise<LocalMedia>;
   acquireCamera: () => Promise<MediaStreamTrack | null>;
+  acquireMicrophone: () => Promise<MediaStreamTrack | null>;
   acquireScreen: () => Promise<MediaStream | null>;
   applyShareConstraints: (stream: MediaStream, movie: boolean) => Promise<void>;
   stopMedia: (stream: MediaStream | null) => void;
@@ -39,10 +42,12 @@ export class GroupLocalMedia {
   movieMode = false;
   private readonly deps: LocalMediaDeps;
   private readonly onScreenEnded: () => void;
+  private readonly onDeviceEnded: (kind: DeviceKind) => void;
 
-  constructor(deps: LocalMediaDeps, onScreenEnded: () => void) {
+  constructor(deps: LocalMediaDeps, onScreenEnded: () => void, onDeviceEnded: (kind: DeviceKind) => void) {
     this.deps = deps;
     this.onScreenEnded = onScreenEnded;
+    this.onDeviceEnded = onDeviceEnded;
   }
 
   async take(kind: CallKind, handover: HandedOverCall | null): Promise<TakenMedia> {
@@ -67,6 +72,12 @@ export class GroupLocalMedia {
     this.stream = stream;
     this.muted = audio.length > 0 && audio.every((track) => !track.enabled);
     this.cameraOn = stream?.getVideoTracks().some((track) => track.readyState === 'live') ?? false;
+    for (const track of audio) {
+      this.watchDevice(track, 'audio');
+    }
+    for (const track of stream?.getVideoTracks() ?? []) {
+      this.watchDevice(track, 'camera');
+    }
     if (screen) {
       this.adoptScreen(screen);
     }
@@ -104,6 +115,22 @@ export class GroupLocalMedia {
   addCamera(track: MediaStreamTrack): void {
     this.stream?.addTrack(track);
     this.cameraOn = true;
+    this.watchDevice(track, 'camera');
+  }
+
+  acquireMicrophone(): Promise<MediaStreamTrack | null> {
+    return this.deps.acquireMicrophone().catch(() => null);
+  }
+
+  replaceMicrophone(track: MediaStreamTrack): void {
+    track.enabled = !this.muted;
+    this.swapTracks(this.stream?.getAudioTracks() ?? [], track);
+    this.watchDevice(track, 'audio');
+  }
+
+  replaceCamera(track: MediaStreamTrack): void {
+    this.swapTracks(this.stream?.getVideoTracks() ?? [], track);
+    this.watchDevice(track, 'camera');
   }
 
   async acquireScreen(movie: boolean): Promise<MediaStream | null> {
@@ -152,5 +179,25 @@ export class GroupLocalMedia {
     this.muted = false;
     this.cameraOn = false;
     this.movieMode = false;
+  }
+
+  private swapTracks(previous: MediaStreamTrack[], track: MediaStreamTrack): void {
+    for (const old of previous) {
+      this.stream?.removeTrack(old);
+      old.stop();
+    }
+    this.stream?.addTrack(track);
+  }
+
+  private watchDevice(track: MediaStreamTrack, kind: DeviceKind): void {
+    track.addEventListener(
+      'ended',
+      () => {
+        if (this.track(kind) === track) {
+          this.onDeviceEnded(kind);
+        }
+      },
+      { once: true },
+    );
   }
 }

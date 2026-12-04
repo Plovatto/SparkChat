@@ -260,9 +260,18 @@ async function fetchRoomKeyGenerations(socket: AppSocket, ids: string[]): Promis
   return (await requestRoomKeys(socket, Array.from(keyIds.keys()), keyIds)).entries;
 }
 
-function fetchPublicKeys(socket: AppSocket, userIds: string[]): Promise<E2ePublicKeyEntry[]> {
+interface PublicKeyAnswer {
+  userId: string;
+  entry: E2ePublicKeyEntry | null;
+}
+
+function answersFor(userIds: string[], entries: E2ePublicKeyEntry[]): PublicKeyAnswer[] {
+  return userIds.map((userId) => ({ userId, entry: entries.find((entry) => entry.userId === userId) ?? null }));
+}
+
+function fetchPublicKeys(socket: AppSocket, userIds: string[]): Promise<PublicKeyAnswer[]> {
   const requested = new Set(userIds);
-  return requestOverSocket<E2ePublicKeyEntry[]>({
+  return requestOverSocket<PublicKeyAnswer[]>({
     socket,
     send: () => {
       socket.emit('e2e:get-public-keys', { userIds });
@@ -271,10 +280,12 @@ function fetchPublicKeys(socket: AppSocket, userIds: string[]): Promise<E2ePubli
       const handleKeys = (payload: { keys: E2ePublicKeyEntry[] }) => {
         const received = payload.keys.filter((entry) => requested.has(entry.userId));
         settle(
-          verifyPublicKeyEntries(socket, received).catch((error: unknown) => {
-            console.error('[kt] key verification crashed, refusing the keys', error);
-            return [];
-          }),
+          verifyPublicKeyEntries(socket, received)
+            .catch((error: unknown) => {
+              console.error('[kt] key verification crashed, refusing the keys', error);
+              return [];
+            })
+            .then((verified) => answersFor(userIds, verified)),
         );
       };
       socket.on('e2e:public-keys', handleKeys);
@@ -294,23 +305,28 @@ const lookupRoomKeyGeneration = createBatchedLookup(
   (entry) => missingKey(entry.roomId, entry.keyId),
   MAX_KEY_IDS_PER_ROOM,
 );
-const lookupPublicKey = createBatchedLookup(fetchPublicKeys, (entry) => entry.userId);
+const lookupPublicKey = createBatchedLookup(fetchPublicKeys, (answer) => answer.userId);
 
-export async function lookupContactKey(socket: AppSocket, userId: string): Promise<ContactTrust | null> {
+export async function lookupContactTrust(socket: AppSocket, userId: string): Promise<ContactTrust | 'unavailable' | null> {
   const identity = getCurrentIdentity();
   if (!identity) {
-    return null;
+    return 'unavailable';
   }
-  const entry = await lookupPublicKey(socket, userId);
-  if (!entry) {
-    return null;
+  const answer = await lookupPublicKey(socket, userId);
+  if (!answer) {
+    return 'unavailable';
   }
-  return observeContactKey({ userId: identity.userId, publicKey: identity.publicKey }, entry);
+  return answer.entry ? observeContactKey({ userId: identity.userId, publicKey: identity.publicKey }, answer.entry) : null;
+}
+
+export async function lookupContactKey(socket: AppSocket, userId: string): Promise<ContactTrust | null> {
+  const trust = await lookupContactTrust(socket, userId);
+  return trust === 'unavailable' ? null : trust;
 }
 
 async function lookupUsableContactKey(socket: AppSocket, userId: string, serverManaged: boolean): Promise<string | null> {
   const identity = getCurrentIdentity();
-  const entry = await lookupPublicKey(socket, userId);
+  const entry = (await lookupPublicKey(socket, userId))?.entry ?? null;
   if (!identity || !entry) {
     return null;
   }

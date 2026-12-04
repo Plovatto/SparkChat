@@ -26,7 +26,7 @@ import { FakeLog, FakeSocket, logServer, memoryKtStorage, newLogKeys, type Serve
 import { resetContactTrustState } from './contact-trust';
 import { setCurrentIdentity } from './current-identity';
 import { generateIdentity } from './identity';
-import { lookupContactKey } from './room-keys';
+import { lookupContactKey, lookupContactTrust } from './room-keys';
 import { buildSigningProof } from './signing';
 
 interface Directory {
@@ -91,6 +91,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   setKtRetryDelaysForTests(null);
   setCurrentIdentity(null);
   setKtBuildConfigForTests(null);
@@ -142,6 +143,21 @@ describe('contact key lookups with key transparency', () => {
     behavior.failEvents = undefined;
     const trust = await lookupContactKey(socket.asSocket(), 'bob');
     expect(trust?.pin?.publicKey).toBe(bob.publicKey);
+  });
+
+  it('tells a lookup the server never answered apart from a refused or missing key', async () => {
+    const { socket, served, mallory } = await rig({ transparency: true });
+    served.entry = mallory;
+    expect(await lookupContactTrust(socket.asSocket(), 'bob')).toBeNull();
+
+    served.entry = { ...mallory, userId: 'someone-else' };
+    expect(await lookupContactTrust(socket.asSocket(), 'bob')).toBeNull();
+
+    vi.useFakeTimers();
+    socket.server = () => undefined;
+    const unanswered = lookupContactTrust(socket.asSocket(), 'bob');
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(unanswered).resolves.toBe('unavailable');
   });
 
   it('does not touch contacts whose keys are not served at all', async () => {

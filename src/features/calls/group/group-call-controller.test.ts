@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as CallCryptoModule from '@lib/e2ee/call-crypto';
 import { isCallId } from '@lib/e2ee/call-crypto';
 import type { CurrentIdentity } from '@lib/e2ee/current-identity';
 import type { GroupCallKeyPayload } from '@lib/socket/socket-events';
@@ -10,6 +11,12 @@ import { CALL_OWNER_LOCK, createTabOwnership, type LockManagerLike } from '../li
 import { GroupCallController, type GroupCallControllerDeps } from './group-call-controller';
 import type { GroupCallServerState } from './group-call-state';
 import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './group-media-engine';
+
+vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => ({
+  ...(await importOriginal<typeof CallCryptoModule>()),
+  generateEphemeralKeyPair: () => Promise.resolve({ publicKey: 'ephemeral', privateKey: new Uint8Array(32) }),
+  createInviteEnvelope: ({ calleeId }: { calleeId: string }) => Promise.resolve(`envelope-${calleeId}`),
+}));
 
 const CALL_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
 const OTHER_CALL_ID = 'BBBBBBBBBBBBBBBBBBBBBB';
@@ -60,8 +67,7 @@ class FakeEngine implements GroupMediaEngine {
   readonly movieModes: boolean[] = [];
   readonly startInputs: Array<Parameters<GroupMediaEngine['start']>[0]> = [];
   startResult: () => Promise<void> = () => Promise.resolve();
-  resendKeysCalls = 0;
-  relayDrops = 0;
+  readonly deviceSwitches: string[] = [];
   stops = 0;
   directRelayed: boolean | null = null;
   snapshot: GroupMediaSnapshot = { ...EMPTY_MEDIA };
@@ -97,14 +103,6 @@ class FakeEngine implements GroupMediaEngine {
     this.signals.push({ from, envelope });
   }
 
-  dropRelayCredentials(): void {
-    this.relayDrops += 1;
-  }
-
-  resendKeys(): void {
-    this.resendKeysCalls += 1;
-  }
-
   setMuted(muted: boolean): void {
     this.change({ muted });
   }
@@ -123,6 +121,16 @@ class FakeEngine implements GroupMediaEngine {
     this.movieModes.push(on);
     this.change({ movieMode: on });
     return Promise.resolve(true);
+  }
+
+  switchMicrophone(): Promise<void> {
+    this.deviceSwitches.push('microphone');
+    return Promise.resolve();
+  }
+
+  switchCamera(): Promise<void> {
+    this.deviceSwitches.push('camera');
+    return Promise.resolve();
   }
 
   setPreferredLayer(userId: string, layer: 'high' | 'low'): void {
@@ -556,6 +564,37 @@ describe('invites and availability', () => {
     expect(c.getSnapshot().inviteError).toBe('groupCall.inviteRefused');
   });
 
+  it('blames a refused invite on the invitee it belongs to when invites overlap', async () => {
+    const c = build({ resolvePeer: () => Promise.resolve({ peer: { publicKey: 'peer-key', signingPublicKey: 'peer-signing' } }) });
+    const target = { callId: CALL_ID, kind: 'voice' as const };
+    await c.invite(target, 'carol');
+    await c.invite(target, 'dave');
+    expect(socket.emitted('group-call:invite').map((payload) => payload.inviteeId)).toEqual(['carol', 'dave']);
+
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'call.peerBusy' });
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'dave', outcome: 'ringing' });
+
+    expect(c.getSnapshot()).toMatchObject({ invites: { dave: 'ringing' }, inviteError: 'call.peerBusy', inviteErrors: { carol: 'call.peerBusy' } });
+    expect(c.getSnapshot().invites).not.toHaveProperty('carol');
+
+    await c.invite(target, 'carol');
+    expect(c.getSnapshot().inviteErrors).toEqual({});
+  });
+
+  it('matches a refused invite by the id it was sent with, even out of order', async () => {
+    const c = build({ resolvePeer: () => Promise.resolve({ peer: { publicKey: 'peer-key', signingPublicKey: 'peer-signing' } }) });
+    const target = { callId: CALL_ID, kind: 'voice' as const };
+    await c.invite(target, 'carol');
+    await c.invite(target, 'dave');
+    expect(socket.emitted('group-call:invite').map((payload) => payload.clientTempId)).toEqual(['carol', 'dave']);
+
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'call.rateLimited', clientTempId: 'dave' });
+    socket.serverEmit('error', { event: 'group-call:invite', code: 'call.peerBusy' });
+
+    expect(c.getSnapshot().inviteErrors).toEqual({ dave: 'call.rateLimited', carol: 'call.peerBusy' });
+    expect(c.getSnapshot().invites).toEqual({});
+  });
+
   it('never rings for a private invite without a verifiable envelope', async () => {
     const c = build();
     socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'private', roomId: null, kind: 'voice', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });
@@ -610,16 +649,13 @@ describe('heartbeat', () => {
     expect(socket.emitted('group-call:heartbeat').at(-1)).not.toHaveProperty('relayed');
   });
 
-  it('has the engine give up its relay credentials only after reporting a direct route', async () => {
-    await active();
-    engine().directRelayed = true;
-    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
-    engine().directRelayed = null;
-    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
-    expect(engine().relayDrops).toBe(0);
-    engine().directRelayed = false;
-    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
-    expect(engine().relayDrops).toBe(1);
+  it('passes device switches to the engine and reports the media that results', async () => {
+    const c = await active();
+    await c.switchMicrophone();
+    engine().change({ cameraOn: false });
+    await c.switchCamera();
+    expect(engine().deviceSwitches).toEqual(['microphone', 'camera']);
+    expect(socket.emitted('group-call:heartbeat').at(-1)).toMatchObject({ media: { camera: false } });
   });
 
   it('skips heartbeats while the socket is down', async () => {
@@ -900,11 +936,11 @@ describe('reconnect', () => {
 });
 
 describe('socket errors', () => {
-  it('resends keys on a stale epoch error', async () => {
-    await active();
+  it('waits for the newer state on a stale epoch error instead of sending the old key again', async () => {
+    const c = await active();
     fail('group-call:keys', 'groupCall.staleEpoch');
-    expect(engine().resendKeysCalls).toBe(1);
     expect(engine().stopped).toBe(false);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', notice: null });
   });
 
   it.each([

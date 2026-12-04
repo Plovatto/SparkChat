@@ -1017,6 +1017,7 @@
         },
         "title": "Chamada em grupo",
         "joining": "Entrando…",
+        "waitingKey": "Aguardando a chave de criptografia…",
         "route": {
           "direct": "Conexão direta",
           "sfu": "Via servidor",

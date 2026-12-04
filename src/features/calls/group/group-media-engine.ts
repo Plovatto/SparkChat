@@ -10,14 +10,16 @@ import { otherParticipants, type GroupCallServerState } from './group-call-state
 import { DirectRoute, type DirectPairing, type DirectRouteHooks } from './group-direct-route';
 import { createKeyExchange } from './group-key-exchange';
 import type { GroupKeyManager } from './group-keys';
-import { GroupLocalMedia, type GroupMediaFailure } from './group-local-media';
+import { GroupLocalMedia, type DeviceKind, type GroupMediaFailure } from './group-local-media';
 import { DecryptWatch, LinkMeter, SpeakingMeters } from './group-media-meters';
 import type { GroupMediaEngine, GroupMediaEngineDeps, GroupMediaSnapshot, GroupMediaStartInput, GroupRemoteMedia } from './group-media-types';
 import { GroupPulls, type PullTarget } from './group-pulls';
 import { SfuRoute, type EncodingPlan } from './group-sfu-route';
+import { PullHealth } from './pull-health';
 import { pullRetryDelay } from './pull-planner';
+import { createSerialQueue } from './serial-queue';
 import { cameraEncodings } from './simulcast-layers';
-import { planTopology, SFU_CUTOVER_TIMEOUT_MS, type MediaRoute, type TopologyAction, type TopologyInputs } from './topology-switch';
+import { DIRECT_LINGER_MS, planTopology, SFU_CUTOVER_TIMEOUT_MS, type MediaRoute, type TopologyAction, type TopologyInputs } from './topology-switch';
 
 export type { DirectLinkLike } from './group-direct-route';
 export type { GroupMediaFailure } from './group-local-media';
@@ -43,6 +45,8 @@ const MAX_DEFERRED = 64;
 const MAX_EARLY_SIGNALS = 32;
 const MAX_PLAN_ROUNDS = 4;
 
+export const KEY_SYNC_INTERVAL_MS = 5_000;
+
 interface ActiveCall {
   callId: string;
   selfId: string;
@@ -60,6 +64,9 @@ interface ActiveCall {
   sfuMediaFrom: Set<string>;
   cutover: ReturnType<typeof setTimeout> | null;
   cutoverExpired: boolean;
+  linger: ReturnType<typeof setTimeout> | null;
+  lingerExpired: boolean;
+  keySyncAt: number | null;
   early: Map<string, string[]>;
   untrusted: Set<string>;
 }
@@ -82,6 +89,9 @@ class GroupMediaRunner implements GroupMediaEngine {
   private readonly speaking: SpeakingMeters;
   private readonly decrypt: DecryptWatch;
   private readonly pulls: GroupPulls;
+  private readonly pullHealth = new PullHealth();
+  private readonly deviceChanges = createSerialQueue();
+  private microphoneSwitch: Promise<void> | null = null;
   private call: ActiveCall | null = null;
   private deferred: Array<() => void> | null = null;
   private generation = 0;
@@ -94,9 +104,9 @@ class GroupMediaRunner implements GroupMediaEngine {
 
   constructor(deps: GroupMediaEngineDeps) {
     this.deps = deps;
-    this.media = new GroupLocalMedia(deps, () => void this.setScreen(false));
+    this.media = new GroupLocalMedia(deps, () => void this.setScreen(false), (kind) => void this.replaceDevice(kind));
     this.speaking = new SpeakingMeters(deps.monitorSpeaking, () => this.changed());
-    this.decrypt = new DecryptWatch(() => deps.now(), () => this.changed());
+    this.decrypt = new DecryptWatch(() => deps.now(), () => this.changed(), () => this.requestKeySync());
     this.pulls = new GroupPulls(() => this.pullTarget());
   }
 
@@ -153,6 +163,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (previous?.topology !== state.topology) {
       call.readySent = null;
       this.clearCutover(call);
+      this.clearLinger(call);
     }
     this.forgetDeparted(call, state);
     if (previous && previous.degrade !== state.degrade) {
@@ -186,10 +197,6 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (known) {
       call.early.set(from, [...(call.early.get(from) ?? []), envelope].slice(-MAX_EARLY_SIGNALS));
     }
-  }
-
-  resendKeys(): void {
-    void this.call?.keys.resendCurrent().catch(() => undefined);
   }
 
   setMuted(muted: boolean): void {
@@ -268,6 +275,66 @@ class GroupMediaRunner implements GroupMediaEngine {
     return true;
   }
 
+  switchMicrophone(): Promise<void> {
+    if (this.microphoneSwitch && this.media.track('audio')?.readyState !== 'live') {
+      return this.microphoneSwitch;
+    }
+    const running = this.replaceMicrophone();
+    this.microphoneSwitch = running;
+    const settled = () => {
+      if (this.microphoneSwitch === running) {
+        this.microphoneSwitch = null;
+      }
+    };
+    running.then(settled, settled);
+    return running;
+  }
+
+  private replaceMicrophone(): Promise<void> {
+    return this.deviceChanges(async () => {
+      const call = this.call;
+      const stream = this.media.stream;
+      if (!call || !stream) {
+        return;
+      }
+      const track = await this.media.acquireMicrophone();
+      if (!track || this.call !== call || this.media.stream !== stream) {
+        track?.stop();
+        return;
+      }
+      this.media.replaceMicrophone(track);
+      this.changed();
+      await this.afterLocalChange(call, (session) => session.setAudioTrack(track));
+    });
+  }
+
+  switchCamera(): Promise<void> {
+    return this.deviceChanges(async () => {
+      const call = this.call;
+      const stream = this.media.stream;
+      const previous = this.media.track('camera');
+      if (!call || !stream || !previous) {
+        return;
+      }
+      const track = await this.media.acquireCamera();
+      if (this.call !== call || this.media.stream !== stream || this.media.track('camera') !== previous) {
+        track?.stop();
+        return;
+      }
+      if (!track) {
+        if (previous.readyState === 'ended') {
+          this.media.removeCamera();
+          this.changed();
+          await this.afterLocalChange(call, (session) => session.setVideoTrack(null));
+        }
+        return;
+      }
+      this.media.replaceCamera(track);
+      this.changed();
+      await this.afterLocalChange(call, (session) => session.setVideoTrack(track));
+    });
+  }
+
   setPreferredLayer(userId: string, layer: SimulcastLayer): void {
     this.preferred.set(userId, layer);
     this.pulls.replan();
@@ -294,10 +361,6 @@ class GroupMediaRunner implements GroupMediaEngine {
     return session?.isIceHealthy() ? this.meter.relayed : null;
   }
 
-  dropRelayCredentials(): void {
-    this.call?.direct?.session()?.dropRelayCredentials();
-  }
-
   getSnapshot(): GroupMediaSnapshot {
     return this.snapshot;
   }
@@ -322,6 +385,7 @@ class GroupMediaRunner implements GroupMediaEngine {
       this.statsTimer = null;
     }
     this.pulls.reset();
+    this.pullHealth.reset();
     if (call) {
       this.teardown(call);
     }
@@ -376,6 +440,9 @@ class GroupMediaRunner implements GroupMediaEngine {
       sfuMediaFrom: new Set(),
       cutover: null,
       cutoverExpired: false,
+      linger: null,
+      lingerExpired: false,
+      keySyncAt: null,
       early: new Map(),
       untrusted: new Set(),
     };
@@ -384,6 +451,23 @@ class GroupMediaRunner implements GroupMediaEngine {
       call.direct = new DirectRoute(handed.peerId, this.directHooks(call), [], handed);
     }
     return call;
+  }
+
+  private replaceDevice(kind: DeviceKind): Promise<void> {
+    return kind === 'audio' ? this.switchMicrophone() : this.switchCamera();
+  }
+
+  private requestKeySync(): void {
+    const call = this.call;
+    if (!call) {
+      return;
+    }
+    const now = this.deps.now();
+    if (call.keySyncAt !== null && now - call.keySyncAt < KEY_SYNC_INTERVAL_MS) {
+      return;
+    }
+    call.keySyncAt = now;
+    this.deps.io.emit('group-call:sync', { device: this.deps.tabDevice() });
   }
 
   private reportUntrusted(userId: string): void {
@@ -445,6 +529,7 @@ class GroupMediaRunner implements GroupMediaEngine {
       route: call.route,
       readySent: call.readySent,
       cutoverExpired: call.cutoverExpired,
+      directLingerExpired: call.lingerExpired,
     };
   }
 
@@ -471,7 +556,29 @@ class GroupMediaRunner implements GroupMediaEngine {
         return;
       case 'arm-cutover':
         this.armCutover(call);
+        return;
+      case 'linger-direct':
+        this.armLinger(call);
     }
+  }
+
+  private armLinger(call: ActiveCall): void {
+    if (call.linger !== null || call.lingerExpired) {
+      return;
+    }
+    call.linger = setTimeout(() => {
+      call.linger = null;
+      call.lingerExpired = true;
+      this.plan(call);
+    }, DIRECT_LINGER_MS);
+  }
+
+  private clearLinger(call: ActiveCall): void {
+    if (call.linger !== null) {
+      clearTimeout(call.linger);
+      call.linger = null;
+    }
+    call.lingerExpired = false;
   }
 
   private armCutover(call: ActiveCall): void {
@@ -552,6 +659,7 @@ class GroupMediaRunner implements GroupMediaEngine {
       },
       onFailure: () => this.setFailure('sfu-failed'),
       onChange: () => this.changed(),
+      onStale: (mid) => this.pulls.markStale([mid]),
     });
     call.sfu = route;
     route.start();
@@ -567,6 +675,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     call.sfuMediaFrom.clear();
     this.clearCutover(call);
     this.pulls.reset();
+    this.pullHealth.reset();
     this.clearFailure('sfu-failed');
     this.changed();
   }
@@ -638,7 +747,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (existing?.status === 'failed' && existing.peerId === peerId) {
       call.directAttempts += 1;
       existing.retryAfter(pullRetryDelay(call.directAttempts), () => {
-        if (call.direct === existing) {
+        if (call.direct === existing && existing.status === 'failed') {
           this.closeDirect(call);
           this.plan(call);
         }
@@ -679,6 +788,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     this.dropMovie(call);
     call.direct = null;
     route.close();
+    this.clearLinger(call);
     this.changed();
   }
 
@@ -728,6 +838,9 @@ class GroupMediaRunner implements GroupMediaEngine {
       void direct.setNetworkUnstable(reading.unstable).catch(() => undefined);
     }
     sfu?.applyEncodings();
+    if (sfu) {
+      this.pulls.markStale(this.pullHealth.read(report, sfu.remoteTracks(), this.deps.now()));
+    }
     if (sfu && reading.downlinkUnstable !== before.downlink) {
       this.pulls.replan();
     }
@@ -756,6 +869,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     call.direct?.close();
     call.direct = null;
     this.clearCutover(call);
+    this.clearLinger(call);
     call.detachCrypto();
     call.keys.reset();
     call.crypto.dispose();

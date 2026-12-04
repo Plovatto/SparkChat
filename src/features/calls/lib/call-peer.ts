@@ -1,4 +1,4 @@
-import { lookupContactKey } from '@lib/e2ee';
+import { lookupContactTrust } from '@lib/e2ee';
 import { isAssistantRoom } from '@features/chat/utils/assistant';
 import type { AppSocket, RoomSummary } from '@lib/socket';
 import type { ResolvedPeer } from './call-controller';
@@ -12,8 +12,13 @@ export function isPrivateRoomWith(rooms: RoomSummary[], roomId: string, selfId: 
   return ids.includes(selfId) && ids.includes(peerId) && selfId !== peerId;
 }
 
-export async function resolvePinnedPeer(socket: AppSocket, userId: string): Promise<ResolvedPeer> {
-  const trust = await lookupContactKey(socket, userId);
+export type PeerLookup = ResolvedPeer | { error: 'unavailable' };
+
+export async function lookupPinnedPeer(socket: AppSocket, userId: string): Promise<PeerLookup> {
+  const trust = await lookupContactTrust(socket, userId);
+  if (trust === 'unavailable') {
+    return { error: 'unavailable' };
+  }
   if (!trust) {
     return { error: 'unverifiable' };
   }
@@ -25,4 +30,12 @@ export async function resolvePinnedPeer(socket: AppSocket, userId: string): Prom
     return { error: 'unverifiable' };
   }
   return { peer: { publicKey: pin.publicKey, signingPublicKey: pin.signingPublicKey } };
+}
+
+export async function resolvePinnedPeer(socket: AppSocket, userId: string): Promise<ResolvedPeer> {
+  const resolved = await lookupPinnedPeer(socket, userId);
+  if ('peer' in resolved) {
+    return resolved;
+  }
+  return { error: resolved.error === 'unavailable' ? 'unverifiable' : resolved.error };
 }

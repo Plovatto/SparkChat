@@ -77,12 +77,14 @@ interface FailingSender {
 export class DecryptWatch {
   private readonly now: () => number;
   private readonly onChange: () => void;
+  private readonly onStuck: (senderId: string) => void;
   private readonly failing = new Map<string, FailingSender>();
   private readonly blocked = new Set<string>();
 
-  constructor(now: () => number, onChange: () => void) {
+  constructor(now: () => number, onChange: () => void, onStuck: (senderId: string) => void) {
     this.now = now;
     this.onChange = onChange;
+    this.onStuck = onStuck;
   }
 
   failed(senderId: string): void {
@@ -93,10 +95,14 @@ export class DecryptWatch {
     }
     const since = entry?.since ?? now;
     this.failing.set(senderId, { since, timer: setTimeout(() => this.forget(senderId), DECRYPT_FAILURE_MS) });
-    if (now - since >= DECRYPT_FAILURE_MS && !this.blocked.has(senderId)) {
+    if (now - since < DECRYPT_FAILURE_MS) {
+      return;
+    }
+    if (!this.blocked.has(senderId)) {
       this.blocked.add(senderId);
       this.onChange();
     }
+    this.onStuck(senderId);
   }
 
   decrypting(senderId: string): boolean {

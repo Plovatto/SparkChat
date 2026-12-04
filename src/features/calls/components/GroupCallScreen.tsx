@@ -8,6 +8,7 @@ import { useCall } from '../call-context';
 import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
 import { isMounted } from '../lib/presence';
 import { supportsScreenShare } from '../lib/media-devices';
+import { useStreamOn } from './call-hooks';
 import { useGroupGrid } from './use-group-grid';
 import { usePresence } from './use-presence';
 import '../styles/group-call.css';
@@ -24,12 +25,8 @@ function StreamVideo({ stream, mirrored = false, className = 'sc-group-tile__vid
 
 function StreamAudio({ stream }: { stream: MediaStream }) {
   const ref = useRef<HTMLAudioElement>(null);
-  useEffect(() => {
-    if (ref.current && ref.current.srcObject !== stream) {
-      ref.current.srcObject = stream;
-    }
-  }, [stream]);
-  return <audio ref={ref} autoPlay />;
+  useStreamOn(ref, stream);
+  return <audio ref={ref} autoPlay data-call-audio="group" />;
 }
 
 interface TileProps {
@@ -40,13 +37,13 @@ interface TileProps {
   speaking: boolean;
   muted: boolean;
   mirrored?: boolean;
-  waiting?: boolean;
+  waiting?: string;
   index: number;
 }
 
 function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored, waiting, index }: TileProps) {
   return (
-    <div className={`sc-call-person${speaking ? ' is-speaking' : ''}`} data-video={video !== null} data-dim={waiting || undefined} style={{ '--tile-index': index } as CSSProperties}>
+    <div className={`sc-call-person${speaking ? ' is-speaking' : ''}`} data-video={video !== null} data-dim={waiting ? true : undefined} style={{ '--tile-index': index } as CSSProperties}>
       <span className="sc-call-aura" aria-hidden="true">
         <Avatar userId={userId} avatarIndex={avatar} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
       </span>
@@ -63,7 +60,12 @@ function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored, wai
         <span>{name}</span>
         {muted && <LuMicOff size={14} className="sc-call-name-chip__muted" aria-hidden="true" />}
       </span>
-      {waiting && <LuLoaderCircle size={20} className="sc-call-spin sc-group-tile__spinner" aria-hidden="true" />}
+      {waiting ? (
+        <span role="status">
+          <LuLoaderCircle size={20} className="sc-call-spin sc-group-tile__spinner" aria-hidden="true" title={waiting} />
+          <span className="sc-call-visually-hidden">{waiting}</span>
+        </span>
+      ) : undefined}
     </div>
   );
 }
@@ -198,6 +200,7 @@ export function GroupCallScreen() {
               {others.map((participant, position) => {
                 const remote = remoteById.get(participant.userId);
                 const display = call.peerDisplay(participant.userId);
+                const waiting = !participant.live ? t('calls.status.reconnecting') : remote && !remote.decrypting ? t('calls.group.waitingKey') : undefined;
                 return (
                   <GroupTile
                     key={participant.userId}
@@ -207,7 +210,7 @@ export function GroupCallScreen() {
                     video={remote?.camera ?? null}
                     speaking={remote?.speaking ?? false}
                     muted={participant.media?.muted ?? false}
-                    waiting={!participant.live}
+                    waiting={waiting}
                     index={position + 1}
                   />
                 );

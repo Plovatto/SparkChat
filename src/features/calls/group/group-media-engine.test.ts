@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GroupCallCryptoModule from '@lib/e2ee/group-call-crypto';
 import type { GroupCallKeyPayload } from '@lib/socket/socket-events';
 import { toApiError } from '@lib/api/api-error';
-import { FakeMediaStream, fakeStream as stream, fakeTrack } from '../../../test/fake-media';
+import { FakeMediaStream, fakeStream as stream, fakeTrack, type FakeTrack } from '../../../test/fake-media';
 import { FakePeer } from '../../../test/fake-peer-session';
 import type { SfuApi, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
 import type { HandedOverCall, PeerSessionFactoryOptions } from '../lib/call-controller';
@@ -12,11 +12,13 @@ import type { DirectLinkOptions } from './direct-link';
 import type { FrameCrypto } from './frame-crypto';
 import type { FrameCryptoEvent } from './frame-transform';
 import type { GroupCallServerState } from './group-call-state';
-import { createGroupMediaEngine, type DirectLinkLike, type GroupMediaEngineDeps, type SfuSessionLike } from './group-media-engine';
-import type { OpenPull, PullKey } from './pull-planner';
+import { createGroupMediaEngine, KEY_SYNC_INTERVAL_MS, type DirectLinkLike, type GroupMediaEngineDeps, type SfuSessionLike } from './group-media-engine';
+import { SFU_RESTART_WATCHDOG_MS, SFU_SLOW_RESTART_MS } from './group-sfu-route';
+import { STALE_PULL_MS } from './pull-health';
+import { NOT_LIVE_GRACE_MS, PULL_RETRY_MS, type OpenPull, type PullItem, type PullKey } from './pull-planner';
 import type { CameraEncoding } from './simulcast-layers';
 import type { SfuSessionOptions } from './sfu-session';
-import { SFU_CUTOVER_TIMEOUT_MS } from './topology-switch';
+import { DIRECT_LINGER_MS, SFU_CUTOVER_TIMEOUT_MS } from './topology-switch';
 
 vi.mock('@lib/e2ee/group-call-crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof GroupCallCryptoModule>();
@@ -74,8 +76,6 @@ class FakeCrypto implements FrameCrypto {
   }
 }
 
-type PullItem = PullKey & { layer?: SimulcastLayer };
-
 class FakeSfu implements SfuSessionLike {
   readonly ops: string[] = [];
   readonly published: SfuTrackKind[] = [];
@@ -86,6 +86,7 @@ class FakeSfu implements SfuSessionLike {
   readonly pullCalls: PullItem[][] = [];
   readonly closeCalls: string[][] = [];
   readonly pulls = new Map<string, OpenPull>();
+  readonly tracks = new Map<string, FakeTrack>();
   readonly rejected = new Set<SfuTrackKind>();
   missing: PullKey[] = [];
   coverageFull = false;
@@ -136,17 +137,19 @@ class FakeSfu implements SfuSessionLike {
     }
     const opened: OpenPull[] = [];
     const missing: PullKey[] = [];
-    for (const { userId, kind, layer } of items) {
+    for (const { userId, kind, layer, source } of items) {
       const index = this.missing.findIndex((item) => item.userId === userId && item.kind === kind);
       if (index >= 0) {
         this.missing.splice(index, 1);
         missing.push({ userId, kind });
         continue;
       }
-      const pull: OpenPull = { userId, kind, mid: String(this.nextMid++), layer: layer ?? null };
+      const pull: OpenPull = { userId, kind, mid: String(this.nextMid++), layer: layer ?? null, source: source ?? null };
+      const track = fakeTrack(kind === 'audio' ? 'audio' : 'video');
       this.pulls.set(pull.mid, pull);
+      this.tracks.set(pull.mid, track);
       opened.push(pull);
-      this.options.onRemoteTrack({ userId, kind, mid: pull.mid, track: fakeTrack(kind === 'audio' ? 'audio' : 'video') });
+      this.options.onRemoteTrack({ userId, kind, mid: pull.mid, track });
     }
     return Promise.resolve({ opened, missing, coverageFull: false });
   }
@@ -231,7 +234,7 @@ class FakeDirect implements DirectLinkLike {
 
 function unusedApi(): SfuApi {
   const refuse = () => Promise.reject(new Error('unused'));
-  return { openSession: refuse, publish: refuse, pull: refuse, renegotiate: refuse, close: refuse, setLayers: refuse };
+  return { openSession: refuse, publish: refuse, pull: refuse, renegotiate: refuse, close: refuse, setLayers: refuse, abort: () => undefined };
 }
 
 function media(overrides: Partial<GroupMediaState> = {}): GroupMediaState {
@@ -288,6 +291,7 @@ function build(overrides: Partial<GroupMediaEngineDeps> = {}) {
     resolvePeer: vi.fn(() => Promise.resolve({ peer: { publicKey: 'peer-key', signingPublicKey: 'peer-signing' } })),
     acquireMedia: vi.fn(() => Promise.resolve({ stream: stream(fakeTrack('audio'), fakeTrack('video')), cameraFailed: false })),
     acquireCamera: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(fakeTrack('video'))),
+    acquireMicrophone: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(fakeTrack('audio'))),
     acquireScreen: vi.fn(() => Promise.resolve<MediaStream | null>(stream(fakeTrack('video')))),
     applyShareConstraints: vi.fn(() => Promise.resolve()),
     stopMedia: vi.fn(),
@@ -374,8 +378,10 @@ describe('group media engine topology', () => {
     expect(direct().closed).toBe(false);
     expect(engine.getSnapshot().route).toBe('direct');
     crypto.emit({ type: 'first-frame', senderId: 'bob', kind: 'audio' });
-    expect(direct().closed).toBe(true);
+    expect(direct().closed).toBe(false);
     expect(emitted('group-call:topology-ready')).toEqual([{ callId: CALL_ID, topology: 'sfu' }]);
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
+    expect(direct().closed).toBe(true);
     expect(engine.getSnapshot()).toMatchObject({ route: 'sfu', movieMode: false, screenSharing: true });
     expect(peer.movieCalls).toEqual([true, false]);
     expect(peer.screenTracks).toHaveLength(1);
@@ -396,6 +402,18 @@ describe('group media engine topology', () => {
     expect(vi.mocked(deps.applyShareConstraints).mock.calls.at(-1)?.[1]).toBe(false);
   });
 
+  it('keeps a direct link that recovered before its scheduled retry', async () => {
+    const { direct, directs } = await onDirect();
+
+    direct().fail();
+    await flush();
+    direct().connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(directs).toHaveLength(1);
+    expect(direct().closed).toBe(false);
+  });
+
   it('cuts over after the timeout when no sfu media from the direct peer decrypts', async () => {
     const { engine, sfu, direct } = await onDirect();
     engine.applyState({ ...sfu3, epoch: 2 });
@@ -404,10 +422,12 @@ describe('group media engine topology', () => {
     await flush();
 
     await vi.advanceTimersByTimeAsync(SFU_CUTOVER_TIMEOUT_MS - 1);
-    expect(direct().closed).toBe(false);
+    expect(engine.getSnapshot().route).toBe('direct');
     await vi.advanceTimersByTimeAsync(1);
-    expect(direct().closed).toBe(true);
     expect(engine.getSnapshot().route).toBe('sfu');
+    expect(direct().closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
+    expect(direct().closed).toBe(true);
   });
 
   it('returns to direct only after the direct link connects and closes the sfu on the direct state', async () => {
@@ -525,7 +545,8 @@ describe('group media engine sfu', () => {
   it('distributes its frame key to the other participants on the sfu', async () => {
     const { emitted } = await onSfu();
     expect(emitted('group-call:keys')).toEqual([
-      { callId: CALL_ID, epoch: 1, envelopes: [{ to: 'bob', envelope: 'sealed-bob' }, { to: 'carol', envelope: 'sealed-carol' }] },
+      { callId: CALL_ID, epoch: 1, envelopes: [{ to: 'bob', envelope: 'sealed-bob' }] },
+      { callId: CALL_ID, epoch: 1, envelopes: [{ to: 'carol', envelope: 'sealed-carol' }] },
     ]);
   });
 
@@ -621,6 +642,77 @@ describe('group media engine sfu', () => {
     expect(engine.getSnapshot().movieMode).toBe(false);
   });
 
+  it('pulls a track again when its remote track ends', async () => {
+    const { sfu } = await onSfu();
+    const mid = sfu().openPulls().find((pull) => pull.userId === 'bob' && pull.kind === 'audio')!.mid;
+
+    sfu().tracks.get(mid)!.end();
+    await flush();
+
+    expect(sfu().closeCalls.at(-1)).toEqual([mid]);
+    expect(sfu().pullCalls.at(-1)).toEqual([{ userId: 'bob', kind: 'audio' }]);
+  });
+
+  it('pulls a track again when it stops receiving packets after it was live', async () => {
+    const { sfu } = await onSfu();
+    const mid = sfu().openPulls().find((pull) => pull.userId === 'carol' && pull.kind === 'camera')!.mid;
+    sfu().stats = (tick) => new Map([['in', { type: 'inbound-rtp', mid, packetsReceived: Math.min(tick, 2) * 50 }]]);
+
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL_MS * 2 + STALE_PULL_MS - 1);
+    expect(sfu().closeCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(STATS_INTERVAL_MS);
+
+    expect(sfu().closeCalls).toEqual([[mid]]);
+    expect(sfu().pullCalls.at(-1)).toEqual([{ userId: 'carol', kind: 'camera', layer: 'high' }]);
+  });
+
+  it('pulls a camera again when it went off and on while another pull was running', async () => {
+    const { engine, sfu } = await onSfu();
+    const mid = sfu().openPulls().find((pull) => pull.userId === 'bob' && pull.kind === 'camera')!.mid;
+    let release: () => void = () => undefined;
+    const original = sfu().closePulls.bind(sfu());
+    vi.spyOn(sfu(), 'closePulls').mockImplementationOnce((mids) => new Promise<void>((done) => (release = () => void original(mids).then(done))));
+
+    engine.applyState(stateOf('sfu', 2, { epoch: 2 }));
+    await flush();
+    engine.applyState(stateOf('sfu', 3, { epoch: 3 }, { bob: { camera: false } }));
+    engine.applyState(stateOf('sfu', 3, { epoch: 3 }));
+    release();
+    await flush();
+
+    expect(sfu().closeCalls.flat()).toContain(mid);
+    expect(sfu().pullCalls.at(-1)).toContainEqual({ userId: 'bob', kind: 'camera', layer: 'high' });
+  });
+
+  it('pulls a newcomer at once while another track backs off', async () => {
+    const context = await begin();
+    context.engine.applyState(sfu3);
+    context.sfus[0]!.missing = [{ userId: 'carol', kind: 'camera' }];
+    await flush();
+
+    context.engine.applyState(stateOf('sfu', 4));
+    await flush();
+
+    expect(context.sfu().pullCalls.at(-1)).toEqual([
+      { userId: 'dave', kind: 'audio' },
+      { userId: 'carol', kind: 'camera', layer: 'high' },
+      { userId: 'dave', kind: 'camera', layer: 'high' },
+    ]);
+  });
+
+  it('keeps the pulls of a participant who is briefly not live', async () => {
+    const { engine, sfu } = await onSfu();
+    const away = stateOf('sfu', 3);
+    away.participants = away.participants.map((participant) => (participant.userId === 'bob' ? { ...participant, live: false } : participant));
+
+    engine.applyState(away);
+    await flush();
+    expect(sfu().closeCalls).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(NOT_LIVE_GRACE_MS);
+    expect(sfu().openPulls().some((pull) => pull.userId === 'bob')).toBe(false);
+  });
+
   it('stops sharing when the browser ends the screen track', async () => {
     const screenTrack = fakeTrack('video');
     const { engine, sfu } = await onSfu(sfu3, { acquireScreen: () => Promise.resolve(stream(screenTrack)) });
@@ -635,7 +727,7 @@ describe('group media engine sfu', () => {
 });
 
 describe('group media engine sfu recovery', () => {
-  it('restarts a failed session with backoff, one attempt at a time, and reports failure when exhausted', async () => {
+  it('restarts a failed session with backoff, one attempt at a time, reports failure when exhausted and keeps retrying slowly', async () => {
     const { engine, sfu } = await onSfu();
     sfu().fail();
     await flush();
@@ -652,8 +744,50 @@ describe('group media engine sfu recovery', () => {
     await vi.advanceTimersByTimeAsync(8_000);
     expect(sfu().restarts).toBe(6);
     expect(engine.getSnapshot().failure).toBe('sfu-failed');
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(SFU_SLOW_RESTART_MS - 1);
     expect(sfu().restarts).toBe(6);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sfu().restarts).toBe(7);
+    await vi.advanceTimersByTimeAsync(SFU_SLOW_RESTART_MS * 2);
+    expect(sfu().restarts).toBe(9);
+
+    sfu().restartResult = () => Promise.resolve();
+    await vi.advanceTimersByTimeAsync(SFU_SLOW_RESTART_MS);
+    expect(sfu().restarts).toBe(10);
+    expect(engine.getSnapshot().failure).toBeNull();
+  });
+
+  it('gives up on a restart that never settles and tries again', async () => {
+    const { sfu } = await onSfu();
+    sfu().restartResult = () => new Promise<void>(() => undefined);
+
+    sfu().fail();
+    await flush();
+    expect(sfu().restarts).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(SFU_RESTART_WATCHDOG_MS + PULL_RETRY_MS[0]!);
+    expect(sfu().restarts).toBe(2);
+  });
+
+  it('still uses a restart that succeeds after the watchdog gave up on it', async () => {
+    const { engine, sfu } = await onSfu();
+    let finish: () => void = () => undefined;
+    sfu().restartResult = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+    sfu().fail();
+    await flush();
+    await vi.advanceTimersByTimeAsync(SFU_RESTART_WATCHDOG_MS);
+    const pulls = sfu().pullCalls.length;
+    finish();
+    await flush();
+
+    expect(sfu().pullCalls.length).toBe(pulls + 1);
+    expect(engine.getSnapshot().failure).toBeNull();
+    await vi.advanceTimersByTimeAsync(SFU_SLOW_RESTART_MS);
+    expect(sfu().restarts).toBe(1);
   });
 
   it('retries when a restart reconnects and then fails to republish', async () => {
@@ -774,9 +908,11 @@ describe('group media engine media', () => {
 
     crypto.emit({ type: 'first-frame', senderId: 'bob', kind: 'audio' });
 
+    expect(engine.getSnapshot().route).toBe('sfu');
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DIRECT_LINGER_MS);
     expect(release).toHaveBeenCalledTimes(1);
     expect(mic.readyState).toBe('live');
-    expect(engine.getSnapshot().route).toBe('sfu');
   });
 
   it('keeps the call with audio when the camera is denied', async () => {
@@ -810,19 +946,92 @@ describe('group media engine media', () => {
     expect(engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')?.speaking).toBe(true);
   });
 
-  it('flags a remote whose frames have not decrypted for 3 s and clears it once failures stop', async () => {
-    const { engine, crypto } = await onSfu();
+  it('flags a remote whose frames have not decrypted for 3 s, asks for the keys again and clears it once failures stop', async () => {
+    const { engine, crypto, emitted } = await onSfu();
     const bob = () => engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')!;
     for (let second = 0; second < 3; second += 1) {
       crypto.emit({ type: 'decrypt-failed', senderId: 'bob', count: 10 });
       await vi.advanceTimersByTimeAsync(1_000);
     }
     expect(bob().decrypting).toBe(true);
+    expect(emitted('group-call:sync')).toEqual([]);
     crypto.emit({ type: 'decrypt-failed', senderId: 'bob', count: 10 });
     expect(bob().decrypting).toBe(false);
+    expect(emitted('group-call:sync')).toEqual([{ device: 'tab-1' }]);
 
     await vi.advanceTimersByTimeAsync(3_000);
     expect(bob().decrypting).toBe(true);
+  });
+
+  it('asks the server to replay the keys at most once every 5 s while frames keep failing', async () => {
+    const { crypto, emitted } = await onSfu();
+    const failFor = async (ms: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 500) {
+        crypto.emit({ type: 'decrypt-failed', senderId: 'bob', count: 5 });
+        crypto.emit({ type: 'decrypt-failed', senderId: 'carol', count: 5 });
+        await vi.advanceTimersByTimeAsync(500);
+      }
+    };
+
+    await failFor(3_500);
+    expect(emitted('group-call:sync')).toHaveLength(1);
+    await failFor(KEY_SYNC_INTERVAL_MS - 1_000);
+    expect(emitted('group-call:sync')).toHaveLength(1);
+    await failFor(1_000);
+    expect(emitted('group-call:sync')).toHaveLength(2);
+  });
+
+  it('takes a new microphone when the current one ends and swaps it on every route', async () => {
+    const mic = fakeTrack('audio');
+    const fresh = fakeTrack('audio');
+    const { engine, sfu, deps } = await onSfu(sfu3, {
+      acquireMedia: () => Promise.resolve({ stream: stream(mic, fakeTrack('video')), cameraFailed: false }),
+      acquireMicrophone: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(fresh)),
+    });
+    engine.setMuted(true);
+    const replaced = vi.spyOn(sfu(), 'replaceTrack');
+
+    mic.end();
+    await flush();
+
+    expect(deps.acquireMicrophone).toHaveBeenCalledTimes(1);
+    expect(engine.getSnapshot().localStream?.getAudioTracks()).toEqual([fresh]);
+    expect(fresh.enabled).toBe(false);
+    expect(replaced).toHaveBeenCalledWith('audio', fresh);
+  });
+
+  it('takes a dead microphone again only once when the device list also reports it', async () => {
+    const mic = fakeTrack('audio');
+    const fresh = fakeTrack('audio');
+    const { engine, deps } = await onSfu(sfu3, {
+      acquireMedia: () => Promise.resolve({ stream: stream(mic, fakeTrack('video')), cameraFailed: false }),
+      acquireMicrophone: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(fresh)),
+    });
+
+    mic.end();
+    await engine.switchMicrophone();
+    await flush();
+
+    expect(deps.acquireMicrophone).toHaveBeenCalledTimes(1);
+    expect(engine.getSnapshot().localStream?.getAudioTracks()).toEqual([fresh]);
+
+    await engine.switchMicrophone();
+
+    expect(deps.acquireMicrophone).toHaveBeenCalledTimes(2);
+  });
+
+  it('turns the camera off when it ends and cannot be taken again', async () => {
+    const cam = fakeTrack('video');
+    const { engine, sfu } = await onSfu(sfu3, {
+      acquireMedia: () => Promise.resolve({ stream: stream(fakeTrack('audio'), cam), cameraFailed: false }),
+      acquireCamera: vi.fn(() => Promise.resolve<MediaStreamTrack | null>(null)),
+    });
+
+    cam.end();
+    await flush();
+
+    expect(engine.mediaState().camera).toBe(false);
+    expect(sfu().unpublished).toEqual(['camera']);
   });
 });
 
@@ -914,13 +1123,6 @@ describe('group media engine direct relay', () => {
     expect(engine.relayed()).toBe(true);
   });
 
-  it('tells the direct link when its relay credentials were given up', async () => {
-    const { engine, direct } = await onDirect();
-
-    engine.dropRelayCredentials();
-
-    expect(direct().peer.dropped).toBe(1);
-  });
 });
 
 describe('group media engine stop', () => {

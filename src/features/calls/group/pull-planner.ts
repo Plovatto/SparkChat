@@ -9,6 +9,7 @@ export interface PullKey {
 export interface OpenPull extends PullKey {
   mid: string;
   layer: SimulcastLayer | null;
+  source: string | null;
 }
 
 export interface PullInputs {
@@ -19,32 +20,59 @@ export interface PullInputs {
   inFlight: PullKey[];
   preferred: ReadonlyMap<string, SimulcastLayer>;
   forceLow: boolean;
+  graced: ReadonlySet<string>;
+  stale: ReadonlySet<string>;
 }
 
+export type PullItem = PullKey & { layer?: SimulcastLayer; source?: string };
+
 export interface PullPlan {
-  add: (PullKey & { layer?: SimulcastLayer })[];
+  add: PullItem[];
   close: string[];
   layers: { mid: string; layer: SimulcastLayer }[];
 }
 
+export type RosterInputs = Pick<PullInputs, 'selfId' | 'participants' | 'screenOwner' | 'preferred' | 'forceLow' | 'graced'>;
+
 export const MAX_PULLS_PER_REQUEST = 16;
 export const PULL_RETRY_MS: readonly number[] = [500, 1_000, 2_000, 4_000, 8_000];
+export const NOT_LIVE_GRACE_MS = 30_000;
 
 export function keyOf({ userId, kind }: PullKey): string {
   return `${kind}:${userId}`;
 }
 
-function wantedPulls({ selfId, participants, screenOwner, preferred, forceLow }: PullInputs): PullPlan['add'] {
-  const live = participants.filter((participant) => participant.userId !== selfId && participant.live);
-  const audio = live.map(({ userId }) => ({ userId, kind: 'audio' as const }));
-  const screen = live.filter(({ userId }) => userId === screenOwner).map(({ userId }) => ({ userId, kind: 'screen' as const }));
-  const cameras = live
+function wantedPulls({ selfId, participants, screenOwner, preferred, forceLow }: RosterInputs, eligible: (participant: GroupParticipant) => boolean): PullItem[] {
+  const present = participants.filter((participant) => participant.userId !== selfId && eligible(participant));
+  const withSource = (participant: GroupParticipant, kind: SfuTrackKind) => {
+    const source = participant.sources?.[kind];
+    return source === undefined ? {} : { source };
+  };
+  const audio = present.map((participant) => ({ userId: participant.userId, kind: 'audio' as const, ...withSource(participant, 'audio') }));
+  const screen = present
+    .filter(({ userId }) => userId === screenOwner)
+    .map((participant) => ({ userId: participant.userId, kind: 'screen' as const, ...withSource(participant, 'screen') }));
+  const cameras = present
     .filter((participant) => participant.media?.camera)
-    .map(({ userId }) => ({ userId, kind: 'camera' as const, layer: forceLow ? ('low' as const) : (preferred.get(userId) ?? 'high') }));
+    .map((participant) => ({
+      userId: participant.userId,
+      kind: 'camera' as const,
+      layer: forceLow ? ('low' as const) : (preferred.get(participant.userId) ?? 'high'),
+      ...withSource(participant, 'camera'),
+    }));
   return [...audio, ...screen, ...cameras];
 }
 
-function withinCapacity(candidates: PullPlan['add'], held: PullKey[], others: number): PullPlan['add'] {
+function keepablePulls(input: RosterInputs): Map<string, PullItem> {
+  const keepable = wantedPulls(input, (participant) => participant.live || input.graced.has(participant.userId));
+  return new Map(keepable.map((item) => [keyOf(item), item]));
+}
+
+function sourceChanged(open: OpenPull, target: PullItem): boolean {
+  return target.source !== undefined && open.source !== null && open.source !== target.source;
+}
+
+function withinCapacity(candidates: PullItem[], held: PullKey[], others: number): PullItem[] {
   const room = { audio: others, video: others + 1 };
   const trackOf = (kind: SfuTrackKind) => (kind === 'audio' ? 'audio' : 'video');
   for (const { kind } of held) {
@@ -60,14 +88,19 @@ function withinCapacity(candidates: PullPlan['add'], held: PullKey[], others: nu
   });
 }
 
+export function retiredPulls(input: RosterInputs, open: OpenPull[]): string[] {
+  const keepable = keepablePulls(input);
+  return open.filter((pull) => !keepable.has(keyOf(pull))).map(({ mid }) => mid);
+}
+
 export function planPulls(input: PullInputs): PullPlan {
-  const wanted = wantedPulls(input);
-  const wantedByKey = new Map(wanted.map((item) => [keyOf(item), item]));
+  const wanted = wantedPulls(input, (participant) => participant.live);
+  const keepable = keepablePulls(input);
   const kept: OpenPull[] = [];
   const plan: PullPlan = { add: [], close: [], layers: [] };
   for (const open of input.open) {
-    const target = wantedByKey.get(keyOf(open));
-    if (!target) {
+    const target = keepable.get(keyOf(open));
+    if (!target || input.stale.has(open.mid) || sourceChanged(open, target)) {
       plan.close.push(open.mid);
       continue;
     }
