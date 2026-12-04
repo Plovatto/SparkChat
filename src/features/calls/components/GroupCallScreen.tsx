@@ -132,7 +132,7 @@ export function GroupCallScreen() {
   const remoteById = new Map(media.remotes.map((remote) => [remote.userId, remote]));
   const sharer = media.remotes.find((remote) => remote.screen !== null) ?? null;
   const stageStream = sharer?.screen ?? (media.screenSharing ? media.screenStream : null);
-  const stageOwner = sharer ? call.peerDisplay(sharer.userId)?.name : t('calls.you');
+  const stageLabel = sharer ? t('calls.share.peerTitle', { name: call.peerDisplay(sharer.userId)?.name ?? '' }) : t('calls.share.yourScreen');
   const tileCount = others.length + 1;
   const me = call.peerDisplay(selfId);
   const title = group.roomTitle(snapshot.roomId) || t('calls.group.title');
@@ -178,7 +178,7 @@ export function GroupCallScreen() {
             {stageStream && (
               <div className="sc-group-stage">
                 <StreamVideo stream={stageStream} />
-                <span className="sc-call-chip sc-group-stage__label">{t('calls.share.peerTitle', { name: stageOwner ?? '' })}</span>
+                <span className="sc-call-chip sc-group-stage__label">{stageLabel}</span>
               </div>
             )}
             <div

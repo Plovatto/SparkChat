@@ -362,6 +362,62 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('group media engine direct screen', () => {
+  it('shows the remote screen of the direct link only while the server says that participant shares', async () => {
+    const { engine, direct } = await onDirect();
+    const screen = stream(fakeTrack('video'));
+    direct().options.onRemoteScreen(screen);
+    await flush();
+    const bobScreen = () => engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')?.screen ?? null;
+
+    expect(bobScreen()).toBeNull();
+
+    engine.applyState(stateOf('direct', 2, {}, { bob: { screen: true } }));
+    await flush();
+    expect(bobScreen()).toBe(screen);
+
+    engine.applyState(stateOf('direct', 2));
+    await flush();
+    expect(bobScreen()).toBeNull();
+  });
+
+  it('shows the remote camera of the direct link only while the server says that camera is on', async () => {
+    const { engine, direct } = await onDirect();
+    const remote = stream(fakeTrack('audio'), fakeTrack('video'));
+    direct().options.onRemoteStream(remote);
+    await flush();
+    const bobCamera = () => engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob')?.camera ?? null;
+
+    expect(bobCamera()).toBe(remote);
+
+    engine.applyState(stateOf('direct', 2, {}, { bob: { camera: false } }));
+    await flush();
+    expect(bobCamera()).toBeNull();
+    expect(engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob')?.audio).toBe(remote);
+  });
+
+  it('falls back to the received video before the server knows the media flags of a participant', async () => {
+    const { engine, direct } = await onDirect();
+    const unknownMedia = { ...direct2, participants: direct2.participants.map((participant) => ({ ...participant, media: null })) };
+    engine.applyState(unknownMedia);
+    const camera = fakeTrack('video');
+    const remote = stream(fakeTrack('audio'), camera);
+    const screen = stream(Object.assign(fakeTrack('video'), { muted: true }));
+    direct().options.onRemoteStream(remote);
+    direct().options.onRemoteScreen(screen);
+    await flush();
+    const bob = () => engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob');
+
+    expect(bob()?.camera).toBe(remote);
+    expect(bob()?.screen).toBeNull();
+
+    Object.assign(camera, { muted: true });
+    direct().options.onRemoteStream(remote);
+    await flush();
+    expect(bob()?.camera).toBeNull();
+  });
+});
+
 describe('group media engine topology', () => {
   it('goes 2 to 3 with make-before-break, keeping the screen share and dropping movie mode', async () => {
     const { engine, sfu, direct, crypto, emitted } = await onDirect();
