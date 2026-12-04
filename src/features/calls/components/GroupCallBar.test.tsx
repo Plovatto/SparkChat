@@ -1,10 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import type * as ReactI18next from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
 import { GroupCallContext } from '../group';
 import { GroupCallBar } from './GroupCallBar';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof ReactI18next>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 

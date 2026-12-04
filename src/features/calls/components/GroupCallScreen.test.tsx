@@ -6,6 +6,7 @@ import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
 import { fakeStream } from '../../../test/fake-media';
 import { CallContext, type CallApi } from '../call-context';
 import { GroupCallContext, type GroupParticipant, type GroupRemoteMedia } from '../group';
+import { NO_SHARE } from '../group/group-media-engine';
 import { GroupCallScreen } from './GroupCallScreen';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -44,7 +45,7 @@ function participant(userId: string): GroupParticipant {
 }
 
 function remote(userId: string, patch: Partial<GroupRemoteMedia> = {}): GroupRemoteMedia {
-  return { userId, audio: null, camera: null, screen: null, speaking: false, decrypting: true, ...patch };
+  return { userId, audio: null, camera: null, screen: null, speaking: false, decrypting: true, ...NO_SHARE, ...patch };
 }
 
 function renderScreen(patch: GroupApiPatch = {}) {
@@ -106,12 +107,12 @@ describe('GroupCallScreen', () => {
 
   it('tells that someone else is sharing and clears the notice after a few seconds', () => {
     vi.useFakeTimers();
-    const { group } = renderScreen({ api: { screenBusy: true } });
-    expect(screen.getByText('calls.group.screenBusy')).toBeTruthy();
+    const { group } = renderScreen({ snapshot: { notice: { kind: 'screen-busy' } } });
+    expect(screen.getByText('calls.group.notice.screen-busy')).toBeTruthy();
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(group.dismissScreenBusy).toHaveBeenCalledTimes(1);
+    expect(group.dismiss).toHaveBeenCalledTimes(1);
   });
 
   it('offers flipping the camera on mobile only while the camera is on', () => {
@@ -144,7 +145,7 @@ describe('GroupCallScreen', () => {
     const voice = mediaTrack('audio');
     const screenVideo = mediaTrack('video');
     const screenSound = mediaTrack('audio');
-    const sharer = { ...remote('ana', { audio: fakeStream(voice.track), screen: fakeStream(screenVideo.track) }), screenAudio: fakeStream(screenSound.track) };
+    const sharer = remote('ana', { audio: fakeStream(voice.track), screen: fakeStream(screenVideo.track), screenAudio: fakeStream(screenSound.track) });
     const { view } = renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [sharer] } });
     expect(view.container.querySelector('audio[data-call-audio="group"]')).not.toBeNull();
     expect(view.container.querySelector('audio[data-call-audio="group-share"]')).not.toBeNull();
@@ -152,7 +153,7 @@ describe('GroupCallScreen', () => {
 
   it('tells the viewers when the shared window is paused', () => {
     const screenVideo = mediaTrack('video');
-    const sharer = { ...remote('ana', { screen: fakeStream(screenVideo.track) }), screenPaused: true };
+    const sharer = remote('ana', { screen: fakeStream(screenVideo.track), screenPaused: true });
     renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [sharer] } });
     expect(screen.getByText('calls.share.pausedViewer')).toBeTruthy();
     expect(screen.getByText('calls.share.peerTitle')).toBeTruthy();
@@ -160,7 +161,7 @@ describe('GroupCallScreen', () => {
 
   it('dims into the cinema layout while the sharer streams in movie mode', () => {
     const screenVideo = mediaTrack('video');
-    const sharer = { ...remote('ana', { screen: fakeStream(screenVideo.track) }), screenMovie: true };
+    const sharer = remote('ana', { screen: fakeStream(screenVideo.track), screenMovie: true });
     renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [sharer] } });
     expect(screen.getByRole('dialog').getAttribute('data-cinema')).toBe('true');
   });

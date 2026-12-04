@@ -1,23 +1,23 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { devicePrefs } from '../lib/call-settings';
 import { EMPTY_GROUP_SNAPSHOT, type GroupCallController, type GroupCallSnapshot } from './group-call-controller';
-import type { GroupRemoteMedia } from './group-media-engine';
-import { isScreenBusy, useGroupCallApi } from './use-group-call-api';
+import { NO_SHARE, type GroupRemoteMedia } from './group-media-engine';
+import { useGroupCallApi } from './use-group-call-api';
 
 function sharingRemote(): GroupRemoteMedia {
-  return { userId: 'ana', audio: null, camera: null, screen: {} as MediaStream, speaking: false, decrypting: true };
+  return { userId: 'ana', audio: null, camera: null, screen: {} as MediaStream, speaking: false, decrypting: true, ...NO_SHARE };
 }
 
-function fakeController(media: Partial<GroupCallSnapshot['media']> = {}, extra: Record<string, unknown> = {}) {
+function fakeController(media: Partial<GroupCallSnapshot['media']> = {}) {
   const snapshot: GroupCallSnapshot = { ...EMPTY_GROUP_SNAPSHOT, phase: 'active', callId: 'call-1', kind: 'video', media: { ...EMPTY_GROUP_SNAPSHOT.media, ...media } };
   const controller = {
     subscribe: () => () => undefined,
     getSnapshot: () => snapshot,
-    setScreen: vi.fn(() => Promise.resolve()),
+    setScreen: vi.fn(() => Promise.resolve('sharing')),
+    changeScreenSource: vi.fn(() => Promise.resolve('sharing')),
     switchCamera: vi.fn(() => Promise.resolve()),
     clearInvites: vi.fn(),
-    ...extra,
   };
   return controller;
 }
@@ -30,61 +30,36 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe('isScreenBusy', () => {
-  it('recognises the busy answer in both shapes and ignores the rest', () => {
-    expect(isScreenBusy('busy')).toBe(true);
-    expect(isScreenBusy({ reason: 'busy' })).toBe(true);
-    expect(isScreenBusy(true)).toBe(false);
-    expect(isScreenBusy(undefined)).toBe(false);
-    expect(isScreenBusy({ reason: 'denied' })).toBe(false);
-  });
-});
-
 describe('useGroupCallApi screen sharing', () => {
-  it('refuses to start sharing while someone else shares, without asking the browser', () => {
+  it('asks the controller to start sharing, which raises the busy notice itself', () => {
     const controller = fakeController({ remotes: [sharingRemote()] });
     const { result } = renderApi(controller);
     act(() => result.current.toggleScreen());
-    expect(controller.setScreen).not.toHaveBeenCalled();
-    expect(result.current.screenBusy).toBe(true);
-    act(() => result.current.dismissScreenBusy());
-    expect(result.current.screenBusy).toBe(false);
+    expect(controller.setScreen).toHaveBeenCalledWith(true);
   });
 
-  it('raises the busy notice when the controller reports the screen as taken', async () => {
-    const controller = fakeController({}, { setScreen: vi.fn(() => Promise.resolve('busy')) });
+  it('stops sharing when already sharing', () => {
+    const controller = fakeController({ screenSharing: true });
     const { result } = renderApi(controller);
     act(() => result.current.toggleScreen());
-    await waitFor(() => expect(result.current.screenBusy).toBe(true));
-    expect(controller.setScreen).toHaveBeenCalledWith(true);
+    expect(controller.setScreen).toHaveBeenCalledWith(false);
+  });
+
+  it('changes the shared source through the controller', () => {
+    const controller = fakeController({ screenSharing: true });
+    const { result } = renderApi(controller);
+    act(() => result.current.changeScreenSource());
+    expect(controller.changeScreenSource).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('useGroupCallApi camera flip', () => {
-  it('uses the controller flip when it exists', () => {
-    const flipCamera = vi.fn(() => Promise.resolve());
-    const controller = fakeController({}, { flipCamera });
-    const { result } = renderApi(controller);
-    act(() => result.current.flipCamera());
-    expect(flipCamera).toHaveBeenCalledTimes(1);
-    expect(controller.switchCamera).not.toHaveBeenCalled();
-  });
-
-  it('otherwise swaps the preferred facing and reopens the camera', () => {
+  it('swaps the preferred facing and reopens the camera', () => {
     devicePrefs.set({ facing: 'user', videoInput: 'front-cam' });
     const controller = fakeController();
     const { result } = renderApi(controller);
     act(() => result.current.flipCamera());
     expect(devicePrefs.get()).toMatchObject({ facing: 'environment', videoInput: '' });
     expect(controller.switchCamera).toHaveBeenCalledTimes(1);
-  });
-
-  it('offers changing the shared source only when the controller supports it', () => {
-    const changeScreenSource = vi.fn(() => Promise.resolve());
-    expect(renderApi(fakeController()).result.current.canChangeScreenSource).toBe(false);
-    const { result } = renderApi(fakeController({}, { changeScreenSource }));
-    expect(result.current.canChangeScreenSource).toBe(true);
-    act(() => result.current.changeScreenSource());
-    expect(changeScreenSource).toHaveBeenCalledTimes(1);
   });
 });

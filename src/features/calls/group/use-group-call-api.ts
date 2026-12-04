@@ -9,20 +9,6 @@ import { isGroupCallRoom, MAX_GROUP_CALL_PARTICIPANTS, type GroupCallApi } from 
 const noopSubscribe = () => () => undefined;
 const emptySnapshot = () => EMPTY_GROUP_SNAPSHOT;
 
-interface ParityControls {
-  flipCamera?: () => Promise<unknown>;
-  changeScreenSource?: () => Promise<unknown>;
-}
-
-type ParityController = GroupCallController & ParityControls;
-
-export function isScreenBusy(result: unknown): boolean {
-  if (result === 'busy') {
-    return true;
-  }
-  return typeof result === 'object' && result !== null && 'reason' in result && result.reason === 'busy';
-}
-
 function flipByPreference(controller: GroupCallController, stream: MediaStream | null): Promise<void> {
   const current = stream?.getVideoTracks()[0]?.getSettings?.().facingMode ?? devicePrefs.get().facing;
   devicePrefs.set({ facing: current === 'environment' ? 'user' : 'environment', videoInput: '' });
@@ -40,7 +26,6 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
   const snapshot = useSyncExternalStore(controller ? controller.subscribe : noopSubscribe, controller ? controller.getSnapshot : emptySnapshot);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [minimized, setMinimizedState] = useState(false);
-  const [screenBusy, setScreenBusy] = useState(false);
   const { phase, callId, kind, origin, participants, groupsEnabled, available, supported } = snapshot;
   const inGroup = phase === 'active' || phase === 'reconnecting';
   const inviteTarget = useMemo<GroupInviteTarget | null>(() => {
@@ -61,12 +46,10 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
   useEffect(() => {
     if (phase !== 'active' && phase !== 'reconnecting') {
       setMinimizedState(false);
-      setScreenBusy(false);
     }
   }, [phase]);
   return useMemo<GroupCallApi>(() => {
     const { media } = snapshot;
-    const parity: ParityController | null = controller;
     return {
       snapshot,
       active: snapshot.phase === 'joining' || snapshot.phase === 'active' || snapshot.phase === 'reconnecting',
@@ -86,31 +69,15 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
       leave: () => controller?.leave(),
       toggleMute: () => controller?.setMuted(!media.muted),
       toggleCamera: () => void controller?.setCamera(!media.cameraOn),
-      toggleScreen: () => {
-        if (!controller) {
-          return;
-        }
-        if (!media.screenSharing && media.remotes.some((remote) => remote.screen !== null)) {
-          setScreenBusy(true);
-          return;
-        }
-        void controller.setScreen(!media.screenSharing).then((result: unknown) => {
-          if (isScreenBusy(result)) {
-            setScreenBusy(true);
-          }
-        });
-      },
+      toggleScreen: () => void controller?.setScreen(!media.screenSharing),
       setMovieMode: (movie) => void controller?.setMovieMode(movie),
       canFlipCamera: isMobileDevice(),
       flipCamera: () => {
-        if (parity) {
-          void (parity.flipCamera ? parity.flipCamera() : flipByPreference(parity, media.localStream));
+        if (controller) {
+          void flipByPreference(controller, media.localStream);
         }
       },
-      canChangeScreenSource: typeof parity?.changeScreenSource === 'function',
-      changeScreenSource: () => void parity?.changeScreenSource?.(),
-      screenBusy,
-      dismissScreenBusy: () => setScreenBusy(false),
+      changeScreenSource: () => void controller?.changeScreenSource(),
       setPreferredLayer: (userId, layer) => controller?.setPreferredLayer(userId, layer),
       dismiss: () => controller?.dismiss(),
       inviteTarget,
@@ -130,5 +97,5 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
       minimized,
       setMinimized: setMinimizedState,
     };
-  }, [controller, snapshot, roomTitle, onEnter, inviteTarget, inviteOpen, closeInvite, minimized, screenBusy]);
+  }, [controller, snapshot, roomTitle, onEnter, inviteTarget, inviteOpen, closeInvite, minimized]);
 }

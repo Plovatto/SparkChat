@@ -1018,7 +1018,6 @@
         "title": "Group call",
         "joining": "Joining…",
         "waitingKey": "Waiting for the encryption key…",
-        "screenBusy": "Someone is already sharing their screen",
         "sfuFailed": "The connection to the media server failed",
         "flipCamera": "Flip camera",
         "route": {
@@ -1078,7 +1077,8 @@
           "busy": "You are already in a call",
           "disabled": "Group calls are not available right now",
           "unavailable": "This call is no longer available",
-          "full": "This call is full"
+          "full": "This call is full",
+          "screen-busy": "Someone is already sharing their screen"
         }
       },
     "mute": "Mute microphone",

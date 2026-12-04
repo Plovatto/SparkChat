@@ -8,7 +8,7 @@ function hasLiveVideo(stream: MediaStream | null): boolean {
   return stream?.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted) ?? false;
 }
 
-export function useLiveVideo(stream: MediaStream | null): boolean {
+function useLiveVideo(stream: MediaStream | null): boolean {
   const [, refresh] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (!stream) {

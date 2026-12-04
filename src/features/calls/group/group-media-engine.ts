@@ -42,7 +42,7 @@ const EMPTY_SNAPSHOT: GroupMediaSnapshot = {
   failure: null,
 };
 
-const NO_SHARE: GroupRemoteShare = { screenAudio: null, screenPaused: false, screenSurface: null, screenLabel: null, screenMovie: false };
+export const NO_SHARE: GroupRemoteShare = { screenAudio: null, screenPaused: false, screenSurface: null, screenLabel: null, screenMovie: false };
 const NO_STREAMS: SfuStreams = { audio: null, camera: null, screen: null, screenAudio: null };
 
 const MAX_DEFERRED = 64;
@@ -983,13 +983,14 @@ class GroupMediaRunner implements GroupMediaEngine {
         return { userId, audio, camera, screen, ...share, speaking: this.speaking.isSpeaking(audio), decrypting: true };
       }
       const streams = call.sfu?.streams(userId) ?? NO_STREAMS;
+      const screen = shownVideo(media?.screen, streams.screen);
       return {
         userId,
         audio: streams.audio,
         camera: shownVideo(media?.camera, streams.camera),
-        screen: shownVideo(media?.screen, streams.screen),
+        screen,
         ...NO_SHARE,
-        screenAudio: shownVideo(media?.screen, streams.screen) ? streams.screenAudio : null,
+        screenAudio: screen ? streams.screenAudio : null,
         speaking: this.speaking.isSpeaking(streams.audio),
         decrypting: this.decrypt.decrypting(userId),
       };

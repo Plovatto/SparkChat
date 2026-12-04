@@ -1291,6 +1291,7 @@ describe('group media engine screen parity', () => {
   it('exposes the remote share state of the direct link only while that participant shares', async () => {
     const { engine, direct } = await onDirect();
     const bob = () => engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')!;
+    direct().options.onRemoteScreen(stream(fakeTrack('video')));
     direct().options.onControl({ t: 'screen', on: true, surface: 'monitor', paused: true, movie: true });
     expect(bob()).toMatchObject({ screenPaused: false, screenMovie: false, screenSurface: null });
 

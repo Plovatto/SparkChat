@@ -5,14 +5,14 @@ import { Avatar } from '@features/profile-photos/components/Avatar';
 import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
 import { useCall } from '../call-context';
-import { useGroupCall, type GroupCallSnapshot, type GroupMediaSnapshot, type GroupParticipant, type GroupRemoteMedia } from '../group';
+import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
 import { supportsOutputSelection } from '../lib/audio-output';
 import { useDuckLevel } from '../lib/call-settings';
 import { supportsScreenShare } from '../lib/media-devices';
 import { isMounted, type PresenceStage } from '../lib/presence';
 import { speakingClass } from '../lib/self-speaking';
 import { mirrorSelfView } from '../lib/self-view';
-import { describeShareSurface, type ShareSurfaceKind } from '../lib/share-surface';
+import { describeShareSurface } from '../lib/share-surface';
 import { describeSurface } from '../lib/stage-layout';
 import { CallNote } from './CallNote';
 import { CallQualityBars } from './CallQualityBars';
@@ -28,18 +28,6 @@ import { useGroupGrid } from './use-group-grid';
 import { usePresence } from './use-presence';
 import { useTorch } from './use-torch';
 import '../styles/group-call.css';
-
-interface RemoteScreenExtras {
-  screenAudio?: MediaStream | null;
-  screenPaused?: boolean;
-  screenSurface?: ShareSurfaceKind | null;
-  screenLabel?: string | null;
-  screenMovie?: boolean;
-}
-
-interface LocalScreenExtras {
-  screenPaused?: boolean;
-}
 
 const ROUTE_VIEW = {
   direct: { icon: LuZap, key: 'calls.group.route.direct' },
@@ -69,14 +57,6 @@ function endedText(snapshot: GroupCallSnapshot): string {
   return translate(`calls.group.ended.${reason}`);
 }
 
-function remoteScreen(remote: GroupRemoteMedia | null): (GroupRemoteMedia & RemoteScreenExtras) | null {
-  return remote;
-}
-
-function localScreen(media: GroupMediaSnapshot): GroupMediaSnapshot & LocalScreenExtras {
-  return media;
-}
-
 export function GroupCallScreen() {
   const group = useGroupCall();
   const lastRef = useRef<GroupCallSnapshot | null>(null);
@@ -101,18 +81,19 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
   const topRef = useRef<HTMLElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const [duckLevel, setDuckLevel] = useDuckLevel();
-  const { minimized, screenBusy } = group;
-  const dismissBusyRef = useRef(group.dismissScreenBusy);
-  dismissBusyRef.current = group.dismissScreenBusy;
+  const { minimized } = group;
+  const dismissRef = useRef(group.dismiss);
+  dismissRef.current = group.dismiss;
   const { media } = snapshot;
   const ended = snapshot.phase === 'ended';
   const joining = snapshot.phase === 'joining';
   const reconnecting = snapshot.phase === 'reconnecting';
   const running = snapshot.phase === 'active' || reconnecting;
+  const screenBusy = running && snapshot.notice?.kind === 'screen-busy';
   const selfId = getCurrentIdentity()?.userId ?? '';
   const others: GroupParticipant[] = snapshot.participants.filter((participant) => participant.userId !== selfId);
   const remoteById = new Map(media.remotes.map((remote) => [remote.userId, remote]));
-  const sharer = remoteScreen(media.remotes.find((remote) => remote.screen !== null) ?? null);
+  const sharer = media.remotes.find((remote) => remote.screen !== null) ?? null;
   const localSharing = media.screenSharing && media.screenStream !== null;
   const stageStream = sharer?.screen ?? (localSharing ? media.screenStream : null);
   const localStage = sharer === null && stageStream !== null;
@@ -139,7 +120,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
     if (!screenBusy) {
       return;
     }
-    const timer = setTimeout(() => dismissBusyRef.current(), SCREEN_BUSY_MS);
+    const timer = setTimeout(() => dismissRef.current(), SCREEN_BUSY_MS);
     return () => clearTimeout(timer);
   }, [screenBusy]);
 
@@ -148,7 +129,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
   const ownSurface = localStage ? describeShareSurface(media.screenStream) : null;
   const surfaceKind = sharer ? (sharer.screenSurface ?? 'unknown') : (ownSurface?.kind ?? 'unknown');
   const surfaceDetail = describeSurface(t(sharer ? `calls.share.peerSurface.${surfaceKind}` : `calls.share.surface.${surfaceKind}`), sharer ? sharer.screenLabel : ownSurface?.label, surfaceKind === 'unknown');
-  const sharerPaused = localSharing && (localScreen(media).screenPaused ?? false);
+  const sharerPaused = localSharing && media.screenPaused;
   const sfuFailed = media.failure === 'sfu-failed';
   const me = call.peerDisplay(selfId);
   const title = group.roomTitle(snapshot.roomId) || t('calls.group.title');
@@ -168,7 +149,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
                 hasAudio: (media.screenStream?.getAudioTracks().length ?? 0) > 0,
                 previewHidden: call.sharePreviewHidden,
                 onPreviewHidden: call.setSharePreviewHidden,
-                ...(group.canChangeScreenSource ? { onChangeSource: group.changeScreenSource } : {}),
+                onChangeSource: group.changeScreenSource,
               }
             : null,
           receiver: sharer ? { hasAudio: shareAudio !== null, volume: call.streamVolume, onVolume: call.setStreamVolume, movie: sharerMovie, duckLevel, onDuckLevel: setDuckLevel } : null,
@@ -208,7 +189,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
           {sharerPaused && <CallNote icon={<LuEyeOff size={16} />}>{t('calls.share.pausedSharer')}</CallNote>}
           {screenBusy && (
             <CallNote icon={<LuScreenShareOff size={16} />} tone="info">
-              {t('calls.group.screenBusy')}
+              {t('calls.group.notice.screen-busy')}
             </CallNote>
           )}
         </div>
