@@ -125,6 +125,7 @@ interface Session {
   announced: boolean;
   confirmed: boolean;
   reportOnState: boolean;
+  syncsAwaiting: number;
   busyCheck: 'idle' | 'probing' | 'done';
   reportedMedia: string;
   heartbeat: ReturnType<typeof setInterval> | null;
@@ -488,6 +489,9 @@ export class GroupCallController {
     const io: GroupEngineIo = {
       emit: (event, payload) => {
         if (this.session === session) {
+          if (event === 'group-call:sync') {
+            session.syncsAwaiting += 1;
+          }
           this.deps.socket.emit(event, payload);
         }
       },
@@ -501,6 +505,7 @@ export class GroupCallController {
       announced: false,
       confirmed: false,
       reportOnState: false,
+      syncsAwaiting: 0,
       busyCheck: 'idle',
       reportedMedia: '',
       heartbeat: null,
@@ -545,6 +550,9 @@ export class GroupCallController {
     }
     session.announced = true;
     session.reportedMedia = mediaKey(session.engine);
+    if (announcement.event === 'group-call:sync') {
+      session.syncsAwaiting += 1;
+    }
     this.deps.socket.emit(announcement.event, { ...announcement.payload, device: this.deps.tabDevice() });
     session.heartbeat = setInterval(() => this.sendHeartbeat(session), HEARTBEAT_INTERVAL_MS);
   }
@@ -785,6 +793,10 @@ export class GroupCallController {
       return;
     }
     const session = this.announcedSession();
+    const answersSync = session !== null && session.syncsAwaiting > 0;
+    if (session && answersSync) {
+      session.syncsAwaiting -= 1;
+    }
     if (session?.busyCheck === 'probing' && !session.confirmed) {
       this.settleBusyCheck(session, state);
       return;
@@ -792,7 +804,11 @@ export class GroupCallController {
     if (!session || (state && state.callId !== session.callId && this.closedCallIds.has(state.callId))) {
       return;
     }
+    if (!state && !answersSync) {
+      return;
+    }
     if (!state || state.callId !== session.callId) {
+      this.notifyLeave(session);
       this.finish(session, { endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
       return;
     }
@@ -963,6 +979,7 @@ export class GroupCallController {
       return;
     }
     session.busyCheck = 'probing';
+    session.syncsAwaiting += 1;
     this.deps.socket.emit('group-call:sync', {});
   }
 
@@ -1035,6 +1052,7 @@ export class GroupCallController {
       return;
     }
     session.reportOnState = true;
+    session.syncsAwaiting += 1;
     this.deps.socket.emit('group-call:sync', { device: this.deps.tabDevice() });
     session.engine.resume('resync');
   }

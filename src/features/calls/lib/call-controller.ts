@@ -61,6 +61,7 @@ const GLARE_WINDOW_MS = 15_000;
 export const FALLBACK_STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
 const MAX_KNOWN_CALL_IDS = 200;
 const CAMERA_MUTE_GRACE_MS = 2_500;
+const MAX_CAMERA_RECOVERY_WAITS = 2;
 export const SOCKET_PROBE_TIMEOUT_MS = 9_000;
 const STATS_TIMEOUT_MS = STATS_INTERVAL_MS * 2;
 const OFFLINE_DROPPED_SIGNALS: ReadonlySet<SignalType> = new Set(['candidate', 'end-of-candidates', 'offer']);
@@ -422,6 +423,7 @@ export class CallController {
   private cameraEpoch = 0;
   private readonly watchedCameras = new WeakSet<MediaStreamTrack>();
   private cameraMuteTimer: ReturnType<typeof setTimeout> | null = null;
+  private cameraRecoveryWaits = 0;
   private pendingAnswer: { callId: string; until: number } | null = null;
   private readonly pendingDeclines = new Map<string, number>();
   private preparingPeerId: string | null = null;
@@ -1384,9 +1386,13 @@ export class CallController {
     const stream = session.media.stream;
     const previous = stream.getVideoTracks();
     let track = await this.deps.acquireCamera().catch(() => null);
-    if (!track && recovering && previous.length > 0 && previous.every((old) => old.readyState === 'live')) {
+    const stalled = previous[0];
+    if (!track && recovering && stalled && previous.every((old) => old.readyState === 'live') && this.cameraRecoveryWaits < MAX_CAMERA_RECOVERY_WAITS) {
+      this.cameraRecoveryWaits += 1;
+      this.scheduleCameraCheck(session, stalled);
       return;
     }
+    this.cameraRecoveryWaits = 0;
     if (!track && this.session === session) {
       for (const old of previous) {
         old.stop();
@@ -1452,7 +1458,7 @@ export class CallController {
         }
       });
       track.addEventListener('mute', () => this.scheduleCameraCheck(session, track));
-      track.addEventListener('unmute', () => this.clearCameraMuteTimer());
+      track.addEventListener('unmute', () => this.cameraRecovered());
     }
   }
 
@@ -1472,6 +1478,11 @@ export class CallController {
 
   private clearCameraMuteTimer(): void {
     this.cameraMuteTimer = cancelTimeout(this.cameraMuteTimer);
+  }
+
+  private cameraRecovered(): void {
+    this.cameraRecoveryWaits = 0;
+    this.clearCameraMuteTimer();
   }
 
   private async installAudioInput(session: Session, track: MediaStreamTrack): Promise<void> {

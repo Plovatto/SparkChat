@@ -862,12 +862,21 @@ describe('endings', () => {
     ['no state', null],
     ['an unreadable state', { callId: CALL_ID }],
     ['another call', { ...STATE_SFU, callId: OTHER_CALL_ID }],
-  ])('ends as connection lost when the server answers with %s', async (_label, payload) => {
+  ])('ends as connection lost and leaves when the server answers a resync with %s', async (_label, payload) => {
     const c = await active();
+    socket.serverEmit('connect', undefined);
     socket.serverEmit('group-call:state', payload);
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
-    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
     expect(engine().stopped).toBe(true);
+  });
+
+  it('ignores an empty state that answers a sync sent before this call started', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:state', null);
+    expect(c.getSnapshot().phase).toBe('active');
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(engine().stopped).toBe(false);
   });
 
   it('is not ended by a late state of a call it already left', async () => {

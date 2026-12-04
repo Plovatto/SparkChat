@@ -2657,6 +2657,23 @@ describe('live device switching', () => {
     expect(call.w.a.controller.getSnapshot()).toMatchObject({ cameraOn: true, cameraFailed: false });
   });
 
+  it('retries a stalled camera a few times and then reopens it instead of keeping it frozen', async () => {
+    const call = await cameraCall({ cameras: [null, null, null, null] });
+
+    call.camera.muted = true;
+    call.camera.fire('mute');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.log).toEqual(['acquire camera', 'acquire camera']);
+    expect(call.camera.readyState).toBe('live');
+
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(call.camera.readyState).toBe('ended');
+    expect(call.log).toEqual(['acquire camera', 'acquire camera', 'acquire camera', 'stop cam-a', 'acquire camera', 'stop cam-a', 'send video none']);
+    expect(call.w.a.controller.getSnapshot()).toMatchObject({ cameraOn: false, cameraFailed: true });
+  });
+
   it('drops a device change camera when the camera was toggled while it was opening', async () => {
     const call = await cameraCall();
     let release: (track: MediaStreamTrack | null) => void = () => undefined;
