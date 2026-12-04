@@ -75,6 +75,14 @@ function directDegrade(degrade: GroupDegradeWire | undefined): DegradeStep | nul
   return degrade === 'video-low' ? 'video-360' : null;
 }
 
+function receivingVideo(stream: MediaStream | null): boolean {
+  return stream?.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted) ?? false;
+}
+
+function shownVideo(flag: boolean | undefined, stream: MediaStream | null): MediaStream | null {
+  return (flag ?? receivingVideo(stream)) ? stream : null;
+}
+
 function screenOwner(state: GroupCallServerState, selfId: string): string | null {
   return otherParticipants(state, selfId).find((participant) => participant.media?.screen)?.userId ?? null;
 }
@@ -885,16 +893,16 @@ class GroupMediaRunner implements GroupMediaEngine {
       const direct = call.direct;
       if (call.route === 'direct' && direct?.peerId === userId) {
         const audio = direct.remote;
-        const camera = media?.camera && audio && audio.getVideoTracks().length > 0 ? audio : null;
-        const screen = media?.screen ? direct.screen : null;
+        const camera = audio && audio.getVideoTracks().length > 0 ? shownVideo(media?.camera, audio) : null;
+        const screen = shownVideo(media?.screen, direct.screen);
         return { userId, audio, camera, screen, speaking: this.speaking.isSpeaking(audio), decrypting: true };
       }
       const streams = call.sfu?.streams(userId) ?? { audio: null, camera: null, screen: null };
       return {
         userId,
         audio: streams.audio,
-        camera: media?.camera ? streams.camera : null,
-        screen: media?.screen ? streams.screen : null,
+        camera: shownVideo(media?.camera, streams.camera),
+        screen: shownVideo(media?.screen, streams.screen),
         speaking: this.speaking.isSpeaking(streams.audio),
         decrypting: this.decrypt.decrypting(userId),
       };

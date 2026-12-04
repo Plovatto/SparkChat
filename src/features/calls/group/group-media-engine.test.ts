@@ -395,6 +395,27 @@ describe('group media engine direct screen', () => {
     expect(bobCamera()).toBeNull();
     expect(engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob')?.audio).toBe(remote);
   });
+
+  it('falls back to the received video before the server knows the media flags of a participant', async () => {
+    const { engine, direct } = await onDirect();
+    const unknownMedia = { ...direct2, participants: direct2.participants.map((participant) => ({ ...participant, media: null })) };
+    engine.applyState(unknownMedia);
+    const camera = fakeTrack('video');
+    const remote = stream(fakeTrack('audio'), camera);
+    const screen = stream(Object.assign(fakeTrack('video'), { muted: true }));
+    direct().options.onRemoteStream(remote);
+    direct().options.onRemoteScreen(screen);
+    await flush();
+    const bob = () => engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob');
+
+    expect(bob()?.camera).toBe(remote);
+    expect(bob()?.screen).toBeNull();
+
+    Object.assign(camera, { muted: true });
+    direct().options.onRemoteStream(remote);
+    await flush();
+    expect(bob()?.camera).toBeNull();
+  });
 });
 
 describe('group media engine topology', () => {
