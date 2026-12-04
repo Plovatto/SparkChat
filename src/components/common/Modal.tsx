@@ -8,6 +8,7 @@ import { useBackdropDismiss } from '@hooks/useBackdropDismiss';
 import { useBackLayer } from '@hooks/useBackLayer';
 import { useBodyScrollLock } from '@hooks/useBodyScrollLock';
 import { useEscapeKey } from '@hooks/useEscapeKey';
+import { trapTabFocus } from '@lib/dom/trap-tab-focus';
 
 interface ModalProps {
   isOpen: boolean;
@@ -20,6 +21,7 @@ interface ModalProps {
   bodyStyle?: CSSProperties;
   panelClassName?: string;
   zIndex?: number;
+  labelledBy?: string;
 }
 
 interface ModalContent {
@@ -28,11 +30,12 @@ interface ModalContent {
   children: ReactNode;
 }
 
-export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName, zIndex = 10000 }: ModalProps) {
+export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName, zIndex = 10000, labelledBy }: ModalProps) {
   const { t } = useTranslation();
   const { theme } = useTheme();
   const { isPresent, isExiting } = usePresence(isOpen, MOTION_DURATION_MS.normal);
   const lastContentRef = useRef<ModalContent>({ children: null });
+  const panelRef = useRef<HTMLDivElement>(null);
   useBodyScrollLock(isOpen);
   useEscapeKey(isOpen, onClose);
   useBackLayer(isOpen, onClose);
@@ -68,6 +71,11 @@ export function Modal({ isOpen, title, header, onClose, showCloseButton = true, 
       />
 
       <div
+        ref={panelRef}
+        role={labelledBy ? 'dialog' : undefined}
+        aria-modal={labelledBy ? true : undefined}
+        aria-labelledby={labelledBy}
+        onKeyDown={labelledBy ? (event) => trapTabFocus(event, panelRef.current) : undefined}
         className={`sc-modal-panel${panelClassName ? ` ${panelClassName}` : ''}${exitClassName}`}
         style={{
           position: 'fixed',

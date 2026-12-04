@@ -60,6 +60,33 @@ describe('Modal', () => {
     expect(panel.classList.contains('custom-panel')).toBe(true);
   });
 
+  it('exposes a labelled modal dialog that keeps Tab inside the panel when labelledBy is given', () => {
+    render(
+      <Modal isOpen onClose={vi.fn()} labelledBy="dialog-title" header={<h2 id="dialog-title">Invite</h2>} zIndex={10100}>
+        <button type="button">first</button>
+        <button type="button">last</button>
+      </Modal>,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Invite' });
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(dialog.style.zIndex).toBe('10100');
+    const last = screen.getByRole('button', { name: 'last' });
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'first' }));
+  });
+
+  it('stays a plain panel without dialog semantics when labelledBy is omitted', () => {
+    render(
+      <Modal isOpen onClose={vi.fn()} title="Plain">
+        <p>body</p>
+      </Modal>,
+    );
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('closes on Escape', () => {
     const onClose = vi.fn();
     render(

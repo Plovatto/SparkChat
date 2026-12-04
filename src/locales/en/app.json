@@ -1007,6 +1007,7 @@
           "action": "Invite",
           "retry": "Call again",
           "search": "Search people",
+          "noResults": "No people found",
           "outcome": {
             "ringing": "Ringing",
             "accepted": "Joined",

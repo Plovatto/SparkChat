@@ -1007,6 +1007,7 @@
           "action": "Convidar",
           "retry": "Chamar de novo",
           "search": "Buscar pessoas",
+          "noResults": "Ninguém encontrado",
           "outcome": {
             "ringing": "Chamando",
             "accepted": "Entrou",

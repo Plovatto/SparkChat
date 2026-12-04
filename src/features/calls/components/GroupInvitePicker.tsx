@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LuCheck, LuPhoneCall, LuRotateCcw, LuSearch, LuUserPlus, LuX } from 'react-icons/lu';
 import { Modal } from '@components/common/Modal';
@@ -11,7 +11,8 @@ import '../styles/group-call.css';
 
 const SEARCH_THRESHOLD = 6;
 const MAX_STAGGERED_ROWS = 8;
-const INVITE_LAYER = 10120;
+const INVITE_LAYER = 10100;
+const TITLE_ID = 'sc-group-invite-title';
 
 function staggerStyle(index: number): CSSProperties {
   return { '--sc-invite-i': index } as CSSProperties;
@@ -53,7 +54,19 @@ export function GroupInvitePicker() {
   const group = useGroupCall();
   const call = useCall();
   const [query, setQuery] = useState('');
+  const closeRef = useRef<HTMLButtonElement>(null);
   const { inviteOpen, closeInvite } = group;
+
+  useEffect(() => {
+    if (!inviteOpen) {
+      return;
+    }
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [inviteOpen]);
   const { candidates, invites, inviteError } = group.snapshot;
 
   const people = useMemo(
@@ -74,10 +87,10 @@ export function GroupInvitePicker() {
         <LuUserPlus size={17} />
       </span>
       <div className="sc-group-invite__heading">
-        <h2 className="sc-group-invite__title">{t('calls.group.invite.title')}</h2>
+        <h2 id={TITLE_ID} className="sc-group-invite__title">{t('calls.group.invite.title')}</h2>
         <p className="sc-group-invite__subtitle">{t('calls.group.invite.subtitle')}</p>
       </div>
-      <button type="button" onClick={close} title={t('common.close')} aria-label={t('common.close')} className="sc-icon-btn sc-icon-btn--header sc-group-invite__close">
+      <button ref={closeRef} type="button" onClick={close} title={t('common.close')} aria-label={t('common.close')} className="sc-icon-btn sc-icon-btn--header sc-group-invite__close">
         <LuX size={17} />
       </button>
     </div>
@@ -90,6 +103,7 @@ export function GroupInvitePicker() {
       header={header}
       maxWidth="420px"
       zIndex={INVITE_LAYER}
+      labelledBy={TITLE_ID}
       panelClassName="sc-group-invite-panel"
       bodyStyle={{ padding: 0, scrollbarGutter: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}
     >
@@ -134,7 +148,7 @@ export function GroupInvitePicker() {
           </div>
         ) : visible.length === 0 ? (
           <div className="sc-group-invite__empty">
-            <p>{t('sidebar.noResults')}</p>
+            <p>{t('calls.group.invite.noResults')}</p>
           </div>
         ) : (
           <ul className="sc-group-invite__list">
