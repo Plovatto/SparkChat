@@ -92,6 +92,10 @@ export class FakePeer implements PeerSessionLike {
   recoverStalled(): void {
     this.stallRecoveries += 1;
   }
+  signalingResumes = 0;
+  resumeSignaling(): void {
+    this.signalingResumes += 1;
+  }
   iceHealthy = true;
   isIceHealthy(): boolean {
     return this.iceHealthy;

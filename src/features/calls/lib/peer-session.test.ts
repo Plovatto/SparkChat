@@ -53,6 +53,7 @@ import {
   senderParameters,
   type ControlMessage,
   type DegradeStep,
+  type IceRefresh,
   type PeerSessionOptions,
 } from './peer-session';
 import { FakeConnection, FakeTransceiver, LOCAL_FP } from '../../../test/fake-rtc';
@@ -374,7 +375,7 @@ describe('candidate hygiene', () => {
     expect(h.connection.added).toHaveLength(before);
   }
 
-  it('accepts a fresh batch of remote candidates after the peer announces an ice restart', async () => {
+  it('keeps the remote candidate cap across bare ice-restart signals so they cannot lift it', async () => {
     const h = build('caller');
     h.session.start();
     await settle();
@@ -385,7 +386,7 @@ describe('candidate hygiene', () => {
     const before = h.connection.added.length;
     await h.session.receiveSignal('candidate', candidatePayload(RELAY));
 
-    expect(h.connection.added).toHaveLength(before + 1);
+    expect(h.connection.added).toHaveLength(before);
   });
 
   it('accepts a fresh batch of remote candidates when the remote ice credentials change', async () => {
@@ -1093,7 +1094,7 @@ describe('credential refresh', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it('fetches fresh relay credentials before restarting once they were dropped', async () => {
+  it('restarts at once and again after fetching fresh relay credentials once they were dropped', async () => {
     const fresh = [{ urls: 'stun:stun.example:3478' }, { urls: 'turn:fresh.example:3478', username: 'n2', credential: 'k2' }];
     const refresh = vi.fn().mockResolvedValue({ iceServers: fresh });
     const h = build('caller', { refreshIceServers: refresh });
@@ -1104,17 +1105,56 @@ describe('credential refresh', () => {
     h.connection.setIce('failed');
 
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(h.connection.restartCalls).toBe(0);
+    expect(h.connection.restartCalls).toBe(1);
     await settle();
     expect(h.connection.configuration.iceServers).toEqual(fresh);
-    expect(h.connection.restartCalls).toBe(1);
+    expect(h.connection.restartCalls).toBe(2);
 
     h.connection.setIce('connected');
     await settle();
     h.connection.setIce('failed');
-    expect(h.connection.restartCalls).toBe(2);
+    expect(h.connection.restartCalls).toBe(3);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts one relay refresh for several recoveries and restarts once after it', async () => {
+    let release: (value: IceRefresh) => void = () => undefined;
+    const fresh = [{ urls: 'turn:fresh.example:3478', username: 'n6', credential: 'k6' }];
+    const refresh = vi.fn(() => new Promise<IceRefresh>((resolve) => (release = resolve)));
+    const h = build('caller', { refreshIceServers: refresh });
+    h.session.start();
+    await settle();
+    await verify(h);
+    h.session.dropRelayCredentials();
+
+    h.connection.setIce('failed');
+    await vi.advanceTimersByTimeAsync(retryDelay(1));
+    expect(h.connection.restartCalls).toBe(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    release({ iceServers: fresh });
+    await settle();
+
+    expect(h.connection.restartCalls).toBe(3);
+    expect(h.connection.configuration.iceServers).toEqual(fresh);
+  });
+
+  it('skips the second restart when the route recovered while the credentials were fetched', async () => {
+    let release: (value: IceRefresh) => void = () => undefined;
+    const refresh = vi.fn(() => new Promise<IceRefresh>((resolve) => (release = resolve)));
+    const h = build('caller', { refreshIceServers: refresh });
+    h.session.start();
+    await settle();
+    await verify(h);
+    h.session.dropRelayCredentials();
+
+    h.connection.setIce('failed');
+    h.connection.setIce('connected');
+    release({ iceServers: TURN_SERVERS });
+    await settle();
+
+    expect(h.connection.restartCalls).toBe(1);
   });
 
   it('treats relay credentials past their expiry like dropped ones', async () => {
@@ -2108,7 +2148,7 @@ describe('connection recovery', () => {
     expect(restarts.filter((entry) => entry.reason === 'stalled')).toHaveLength(1);
   });
 
-  it('refreshes dropped relay credentials before restarting a stalled route', async () => {
+  it('restarts a stalled route at once and refreshes dropped relay credentials alongside', async () => {
     const fresh = [{ urls: 'turn:fresh.example:3478', username: 'n5', credential: 'k5' }];
     const refresh = vi.fn().mockResolvedValue({ iceServers: fresh });
     const { h } = await verifiedCall({ refreshIceServers: refresh });
@@ -2116,10 +2156,35 @@ describe('connection recovery', () => {
 
     h.session.recoverStalled();
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(h.connection.restartCalls).toBe(0);
+    expect(h.connection.restartCalls).toBe(1);
     await settle();
 
     expect(h.connection.configuration.iceServers).toEqual(fresh);
+    expect(h.connection.restartCalls).toBe(1);
+  });
+
+  it('resends a pending offer without candidates when signaling resumes, even on a healthy route', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.signalingState = 'have-local-offer';
+    h.connection.localDescription = { type: 'offer', sdp: `v=0\r\na=fingerprint:sha-256 ${LOCAL_FP}\r\na=${HOST}\r\n` };
+    const offers = () => h.signals.filter((signal) => signal.type === 'offer');
+    const before = offers().length;
+
+    h.session.resumeSignaling();
+
+    expect(offers()).toHaveLength(before + 1);
+    expect(offers().at(-1)!.payload.description).toEqual({ type: 'offer', sdp: `v=0\r\na=fingerprint:sha-256 ${LOCAL_FP}\r\n` });
+    expect(h.connection.restartCalls).toBe(0);
+    expect(restarts).toEqual([]);
+  });
+
+  it('restarts ICE when signaling resumes on a broken route with no offer pending, and does nothing on a healthy one', async () => {
+    const { h } = await verifiedCall();
+    h.session.resumeSignaling();
+    expect(h.connection.restartCalls).toBe(0);
+
+    h.connection.iceConnectionState = 'disconnected';
+    h.session.resumeSignaling();
     expect(h.connection.restartCalls).toBe(1);
   });
 

@@ -3767,7 +3767,12 @@ describe('group capability and hand-over', () => {
 });
 
 describe('direct call resilience', () => {
-  const audio = (packets: number) => new Map<string, Record<string, unknown>>([['in', { type: 'inbound-rtp', kind: 'audio', packetsReceived: packets, packetsLost: 0 }]]);
+  const audio = (packets: number, routeBytes = 5_000) =>
+    new Map<string, Record<string, unknown>>([
+      ['in', { type: 'inbound-rtp', kind: 'audio', packetsReceived: packets, packetsLost: 0 }],
+      ['t', { type: 'transport', selectedCandidatePairId: 'pair' }],
+      ['pair', { id: 'pair', type: 'candidate-pair', bytesReceived: routeBytes }],
+    ]);
 
   async function activeCall(connected = false) {
     const w = await world();
@@ -3802,6 +3807,24 @@ describe('direct call resilience', () => {
     expect(quality()).toBe(3);
   });
 
+  it('shows the silence but never restarts ICE while the route itself keeps receiving, as when the peer stopped sending audio', async () => {
+    const { w, peer } = await activeCall();
+    let bytes = 5_000;
+    const tick = async (packets: number) => {
+      bytes += 300;
+      peer.statsReport = audio(packets, bytes);
+      await vi.advanceTimersByTimeAsync(2_000);
+    };
+    await tick(100);
+    await tick(200);
+    for (let quiet = 0; quiet < 8; quiet += 1) {
+      await tick(200);
+    }
+
+    expect(w.a.controller.getSnapshot().quality).toBe(1);
+    expect(peer.stallRecoveries).toBe(0);
+  });
+
   it('never flags a stall before audio ever arrived or while ICE itself reports the route down', async () => {
     const { w, peer } = await activeCall();
     peer.statsReport = audio(0);
@@ -3829,7 +3852,7 @@ describe('direct call resilience', () => {
       });
     };
 
-    await vi.advanceTimersByTimeAsync(2_000 * 3);
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
     expect(calls).toBe(1);
     release();
     await settle();
@@ -3839,42 +3862,90 @@ describe('direct call resilience', () => {
     expect(calls).toBe(2);
   });
 
-  it('drops signals while the socket is down instead of flushing a stale burst later', async () => {
+  it('gives up on a stats read that never settles so the loop keeps running', async () => {
+    const { peer } = await activeCall();
+    let calls = 0;
+    peer.getStats = () => {
+      calls += 1;
+      return new Promise<RTCStatsReport>(() => undefined);
+    };
+
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
+
+    expect(calls).toBe(2);
+  });
+
+  it('drops trickled candidates and offers while the socket is down but keeps answers for the reconnect', async () => {
     const { w, peer } = await activeCall(true);
     w.a.socket.connected = false;
 
     peer.options.sendSignal('candidate', { candidate: { candidate: 'x' } });
+    peer.options.sendSignal('end-of-candidates', {});
     await settle();
     expect(w.a.socket.sent('call:signal')).toHaveLength(0);
     expect(w.a.controller.getSnapshot().state.phase).toBe('active');
 
+    peer.options.sendSignal('offer', { description: { type: 'offer', sdp: 'v=0' } });
+    peer.options.sendSignal('answer', { description: { type: 'answer', sdp: 'v=0' } });
+    await settle();
+    expect(w.a.socket.sent('call:signal')).toHaveLength(1);
+
     w.a.socket.connected = true;
     peer.options.sendSignal('candidate', { candidate: { candidate: 'y' } });
     await settle();
-    expect(w.a.socket.sent('call:signal')).toHaveLength(1);
+    expect(w.a.socket.sent('call:signal')).toHaveLength(2);
   });
 
-  it('drops an oversized signal on a call that already connected and leaves the retry to the peer session', async () => {
+  it('drops an oversized offer on a call that already connected and asks the peer session to resend it without candidates', async () => {
     const { w, peer } = await activeCall();
+
+    peer.options.sendSignal('offer', { description: { type: 'offer', sdp: `v=0\r\n${'a=candidate:1 1 udp 1 10.0.0.1 5000 typ host\r\n'.repeat(400)}` } });
+    await settle();
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+    expect(peer.signalingResumes).toBe(1);
 
     peer.options.sendSignal('offer', { description: { type: 'offer', sdp: 'a'.repeat(20000) } });
     await settle();
-
     expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+    expect(peer.signalingResumes).toBe(1);
   });
 
-  it('restarts ICE once when the socket reconnects while the media route is down', async () => {
+  it('asks the peer session to resend its pending offer once the socket is authenticated again, whatever the ICE state', async () => {
     const { w, peer } = await activeCall(true);
 
     w.a.socket.receive('connect', undefined);
+    expect(peer.signalingResumes).toBe(0);
+    w.a.socket.receive('user:resumed', {});
+    expect(peer.signalingResumes).toBe(1);
     expect(peer.restarts).toBe(0);
-
-    peer.iceHealthy = false;
-    w.a.socket.receive('connect', undefined);
-    expect(peer.restarts).toBe(1);
   });
 
-  it('forces a socket reconnect when the server does not answer within 3 s after the media route drops', async () => {
+  it('never probes the socket before it is authenticated, or when another server event arrived meanwhile', async () => {
+    let ready = false;
+    const w = await world({ alice: { isSocketReady: () => ready } });
+    w.a.socket.connected = true;
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    w.a.socket.onEmit = null;
+    const connects = w.a.socket.connects;
+
+    peer.options.onConnection('interrupted');
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS * 2);
+    expect(w.a.socket.connects).toBe(connects);
+
+    ready = true;
+    peer.options.onConnection('connected');
+    peer.options.onConnection('interrupted');
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS / 2);
+    w.a.socket.receive('call:ice-servers-result', { callId: 'other', ...SERVER_ICE });
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS);
+    expect(w.a.socket.connects).toBe(connects);
+  });
+
+  it('forces a socket reconnect when no server event arrives within 9 s after the media route drops', async () => {
     const { w, peer } = await activeCall(true);
     w.a.socket.onEmit = null;
     const syncs = w.a.socket.sent('call:sync').length;

@@ -4,7 +4,7 @@ import {
   RELAY_UNKNOWN,
   STABLE,
   STALL_RETRY_TICKS,
-  STALL_TICKS,
+  STALL_ROUTE_TICKS,
   STATS_INTERVAL_MS,
   UNSTABLE_CALM_MS,
   UNSTABLE_CALM_RESET_MS,
@@ -17,6 +17,7 @@ import {
   readQuality,
   selectedPairRelayed,
   type InstabilityState,
+  type PairReceipt,
   type StallState,
 } from './call-stats';
 
@@ -253,10 +254,12 @@ describe('instability detector', () => {
 });
 
 describe('media stall detector', () => {
-  function run(samples: Array<number | null>, watching = true) {
+  const silentRoute = (): PairReceipt => ({ pairId: 'p', bytesReceived: 1_000 });
+
+  function run(samples: Array<number | null>, watching = true, route: (index: number) => PairReceipt | null = silentRoute) {
     let state: StallState = NO_STALL;
-    return samples.map((packets) => {
-      const reading = nextStall(state, packets, watching);
+    return samples.map((packets, index) => {
+      const reading = nextStall(state, packets, route(index), watching);
       state = reading.state;
       return reading;
     });
@@ -268,8 +271,24 @@ describe('media stall detector', () => {
     expect(readings.map((reading) => reading.recover)).toEqual([false, false, false, true, false]);
   });
 
+  it('shows the stall but never asks for a recovery while the route itself keeps receiving', () => {
+    const readings = run([100, 150, 150, 150, 150], true, (index) => ({ pairId: 'p', bytesReceived: 1_000 + index * 200 }));
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true, true]);
+    expect(readings.some((reading) => reading.recover)).toBe(false);
+  });
+
+  it('asks for a recovery once the route goes silent too, and never right after the route changed', () => {
+    const bytes = [1_000, 1_100, 1_200, 1_300, 1_300, 1_300, 1_300, 1_300];
+    const moving = run([100, 150, 150, 150, 150, 150, 150, 150], true, (index) => ({ pairId: 'p', bytesReceived: bytes[index]! }));
+    expect(moving.map((reading) => reading.recover)).toEqual([false, false, false, false, false, false, true, false]);
+
+    const switched = run([100, 150, 150, 150], true, (index) => ({ pairId: index < 3 ? 'old' : 'new', bytesReceived: 1_000 }));
+    expect(switched.some((reading) => reading.recover)).toBe(false);
+    expect(run([100, 150, 150, 150], true, () => null).some((reading) => reading.recover)).toBe(false);
+  });
+
   it('asks again only after a long quiet stretch and clears as soon as packets flow', () => {
-    const quiet = Array.from({ length: STALL_TICKS + STALL_RETRY_TICKS }, () => 100);
+    const quiet = Array.from({ length: STALL_ROUTE_TICKS + STALL_RETRY_TICKS }, () => 100);
     const readings = run([100, ...quiet, 120]);
     expect(readings.filter((reading) => reading.recover)).toHaveLength(2);
     expect(readings.at(-1)).toMatchObject({ stalled: false, recover: false });

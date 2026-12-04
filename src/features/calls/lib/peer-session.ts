@@ -707,10 +707,8 @@ export class PeerSession {
       case 'candidate':
         await this.handleRemoteCandidate(payload.candidate);
         return;
-      case 'ice-restart':
-        this.receivedCandidates = 0;
-        return;
       case 'end-of-candidates':
+      case 'ice-restart':
         return;
     }
   }
@@ -738,8 +736,8 @@ export class PeerSession {
     }
     this.remoteFingerprints = fingerprints;
     this.dtlsChecked = false;
-    this.noteRemoteUfrag(description.sdp ?? '');
     await connection.setRemoteDescription(description);
+    this.noteRemoteUfrag(description.sdp ?? '');
     await this.flushCandidates();
     if (type === 'offer') {
       if (this.polite && !this.control) {
@@ -1058,16 +1056,20 @@ export class PeerSession {
 
   private restartSilentRoute(reason: RestartReason): void {
     this.options.onRestart?.(reason, this.relayEnabled);
-    const refreshing = this.relayEnabled ? this.relayRefreshNeeded() : null;
-    if (!refreshing) {
-      this.restartIce(true);
+    this.restartIce(true);
+    if (this.relayEnabled) {
+      this.refreshStaleRelay();
+    }
+  }
+
+  resumeSignaling(): void {
+    if (this.closed) {
       return;
     }
-    void refreshing.then(() => {
-      if (!this.closed) {
-        this.restartIce(true);
-      }
-    });
+    const resent = this.resendPendingOffer();
+    if (!resent && !this.isIceHealthy()) {
+      this.restartIce();
+    }
   }
 
   private async pairReceipt(): Promise<PairReceipt | null> {
@@ -1086,15 +1088,9 @@ export class PeerSession {
     const first = this.attempt === 0;
     this.attempt += 1;
     this.options.onRestart?.(reason, relay);
-    const refreshing = relay ? this.relayRefreshNeeded() : null;
-    if (refreshing) {
-      void refreshing.then(() => {
-        if (!this.closed && !this.isIceHealthy()) {
-          this.restartIce();
-        }
-      });
-    } else {
-      this.restartIce(first);
+    this.restartIce(first);
+    if (relay) {
+      this.refreshStaleRelay();
     }
     this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
@@ -1818,11 +1814,15 @@ export class PeerSession {
     return this.relayCredentialsDropped || (this.relayExpiresAt !== null && this.deps.now() >= this.relayExpiresAt);
   }
 
-  private relayRefreshNeeded(): Promise<void> | null {
-    if (this.relayRefresh) {
-      return this.relayRefresh;
+  private refreshStaleRelay(): void {
+    if (this.relayRefresh || !this.options.refreshIceServers || !this.relayCredentialsStale()) {
+      return;
     }
-    return this.relayCredentialsStale() && this.options.refreshIceServers ? this.refreshRelayCredentials() : null;
+    void this.refreshRelayCredentials().then(() => {
+      if (!this.closed && !this.isIceHealthy()) {
+        this.restartIce(true);
+      }
+    });
   }
 
   private refreshRelayCredentials(): Promise<void> {

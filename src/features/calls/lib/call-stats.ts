@@ -68,12 +68,16 @@ export function nextInstability(state: InstabilityState, lossRatio: number, now:
 }
 
 export const STALL_TICKS = 2;
+export const STALL_ROUTE_TICKS = 3;
 export const STALL_RETRY_TICKS = 15;
 
 export interface StallState {
   packets: number | null;
   flowing: boolean;
   quietTicks: number;
+  route: PairReceipt | null;
+  routeQuietTicks: number;
+  recoveredTick: number | null;
 }
 
 export interface StallReading {
@@ -82,23 +86,30 @@ export interface StallReading {
   recover: boolean;
 }
 
-export const NO_STALL: StallState = { packets: null, flowing: false, quietTicks: 0 };
+export const NO_STALL: StallState = { packets: null, flowing: false, quietTicks: 0, route: null, routeQuietTicks: 0, recoveredTick: null };
 
-export function nextStall(state: StallState, packets: number | null, watching: boolean): StallReading {
+function routeQuietTicks(state: StallState, route: PairReceipt | null): number {
+  const previous = state.route;
+  const silent = previous !== null && route !== null && previous.pairId === route.pairId && route.bytesReceived <= previous.bytesReceived;
+  return silent ? state.routeQuietTicks + 1 : 0;
+}
+
+export function nextStall(state: StallState, packets: number | null, route: PairReceipt | null, watching: boolean): StallReading {
+  const routeQuiet = routeQuietTicks(state, route);
+  const calm: StallReading = { state: { ...state, quietTicks: 0, route, routeQuietTicks: routeQuiet, recoveredTick: null }, stalled: false, recover: false };
   if (packets === null) {
-    return { state: { ...state, quietTicks: 0 }, stalled: false, recover: false };
+    return calm;
   }
   const previous = state.packets;
   const arrived = previous === null || packets < previous ? packets > 0 : packets > previous;
-  if (arrived) {
-    return { state: { packets, flowing: true, quietTicks: 0 }, stalled: false, recover: false };
-  }
-  if (!watching || !state.flowing) {
-    return { state: { packets, flowing: state.flowing, quietTicks: 0 }, stalled: false, recover: false };
+  if (arrived || !watching || !state.flowing) {
+    return { ...calm, state: { ...calm.state, packets, flowing: state.flowing || arrived } };
   }
   const quietTicks = state.quietTicks + 1;
   const stalled = quietTicks >= STALL_TICKS;
-  return { state: { packets, flowing: true, quietTicks }, stalled, recover: stalled && (quietTicks - STALL_TICKS) % STALL_RETRY_TICKS === 0 };
+  const due = state.recoveredTick === null || quietTicks - state.recoveredTick >= STALL_RETRY_TICKS;
+  const recover = stalled && due && routeQuiet >= STALL_ROUTE_TICKS;
+  return { state: { packets, flowing: true, quietTicks, route, routeQuietTicks: routeQuiet, recoveredTick: recover ? quietTicks : state.recoveredTick }, stalled, recover };
 }
 
 function barsFor(value: number | null, good: number, fair: number): QualityBars {
