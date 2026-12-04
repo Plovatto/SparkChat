@@ -24,30 +24,81 @@ export interface QualityReading {
   rttMs: number | null;
   jitterMs: number | null;
   outboundLoss: number;
+  audioPackets: number | null;
 }
 
 export const UNSTABLE_LOSS_RATIO = 0.05;
 export const UNSTABLE_AFTER_MS = 4_000;
+export const UNSTABLE_CALM_MS = 20_000;
+export const UNSTABLE_MAX_CALM_MS = 120_000;
+export const UNSTABLE_CALM_RESET_MS = 5 * 60_000;
 
 export interface InstabilityState {
   unstable: boolean;
   highSince: number | null;
   lowSince: number | null;
+  calmMs: number;
+  calmSince: number | null;
 }
 
-export const STABLE: InstabilityState = { unstable: false, highSince: null, lowSince: null };
+export const STABLE: InstabilityState = { unstable: false, highSince: null, lowSince: null, calmMs: UNSTABLE_CALM_MS, calmSince: null };
+
+function enteredCalm(state: InstabilityState, now: number): number {
+  const reentered = state.calmSince !== null && now - state.calmSince < UNSTABLE_CALM_RESET_MS;
+  return reentered ? Math.min(state.calmMs * 2, UNSTABLE_MAX_CALM_MS) : UNSTABLE_CALM_MS;
+}
 
 export function nextInstability(state: InstabilityState, lossRatio: number, now: number): InstabilityState {
   const windowStart = now - STATS_INTERVAL_MS;
   if (lossRatio > UNSTABLE_LOSS_RATIO) {
     const highSince = state.highSince ?? windowStart;
-    return { unstable: state.unstable || now - highSince >= UNSTABLE_AFTER_MS, highSince, lowSince: null };
+    if (state.unstable || now - highSince < UNSTABLE_AFTER_MS) {
+      return { ...state, highSince, lowSince: null };
+    }
+    return { ...state, unstable: true, highSince, lowSince: null, calmMs: enteredCalm(state, now) };
   }
   if (!state.unstable) {
-    return STABLE;
+    return state.highSince === null && state.lowSince === null ? state : { ...state, highSince: null, lowSince: null };
   }
   const lowSince = state.lowSince ?? windowStart;
-  return now - lowSince >= UNSTABLE_AFTER_MS ? STABLE : { unstable: true, highSince: null, lowSince };
+  if (now - lowSince >= state.calmMs) {
+    return { ...state, unstable: false, highSince: null, lowSince: null, calmSince: now };
+  }
+  return { ...state, highSince: null, lowSince };
+}
+
+export const STALL_TICKS = 2;
+export const STALL_RETRY_TICKS = 15;
+
+export interface StallState {
+  packets: number | null;
+  flowing: boolean;
+  quietTicks: number;
+}
+
+export interface StallReading {
+  state: StallState;
+  stalled: boolean;
+  recover: boolean;
+}
+
+export const NO_STALL: StallState = { packets: null, flowing: false, quietTicks: 0 };
+
+export function nextStall(state: StallState, packets: number | null, watching: boolean): StallReading {
+  if (packets === null) {
+    return { state: { ...state, quietTicks: 0 }, stalled: false, recover: false };
+  }
+  const previous = state.packets;
+  const arrived = previous === null || packets < previous ? packets > 0 : packets > previous;
+  if (arrived) {
+    return { state: { packets, flowing: true, quietTicks: 0 }, stalled: false, recover: false };
+  }
+  if (!watching || !state.flowing) {
+    return { state: { packets, flowing: state.flowing, quietTicks: 0 }, stalled: false, recover: false };
+  }
+  const quietTicks = state.quietTicks + 1;
+  const stalled = quietTicks >= STALL_TICKS;
+  return { state: { packets, flowing: true, quietTicks }, stalled, recover: stalled && (quietTicks - STALL_TICKS) % STALL_RETRY_TICKS === 0 };
 }
 
 function barsFor(value: number | null, good: number, fair: number): QualityBars {
@@ -130,12 +181,17 @@ export function readQuality(report: RTCStatsReport, previous: QualitySample | nu
   let packetsLost = 0;
   let jitterMs: number | null = null;
   let outboundLoss = 0;
+  let audioPackets: number | null = null;
   const receiverReports: Record<string, ReceiverReportMark> = {};
 
   report.forEach((entry: Record<string, unknown>) => {
     if (entry.type === 'inbound-rtp' && (entry.kind === 'audio' || entry.kind === 'video')) {
-      packetsReceived += typeof entry.packetsReceived === 'number' ? entry.packetsReceived : 0;
+      const received = typeof entry.packetsReceived === 'number' ? entry.packetsReceived : 0;
+      packetsReceived += received;
       packetsLost += typeof entry.packetsLost === 'number' ? Math.max(0, entry.packetsLost) : 0;
+      if (entry.kind === 'audio') {
+        audioPackets = (audioPackets ?? 0) + received;
+      }
       if (entry.kind === 'audio' && typeof entry.jitter === 'number') {
         jitterMs = Math.max(jitterMs ?? 0, entry.jitter * 1000);
       }
@@ -158,7 +214,7 @@ export function readQuality(report: RTCStatsReport, previous: QualitySample | nu
   const lostDelta = previous ? Math.max(0, packetsLost - previous.packetsLost) : packetsLost;
   const total = receivedDelta + lostDelta;
   const lossRatio = total > 0 ? lostDelta / total : 0;
-  return { bars: qualityBars(Math.max(lossRatio, outboundLoss), rttMs, jitterMs), sample, lossRatio, rttMs, jitterMs, outboundLoss };
+  return { bars: qualityBars(Math.max(lossRatio, outboundLoss), rttMs, jitterMs), sample, lossRatio, rttMs, jitterMs, outboundLoss, audioPackets };
 }
 
 export function selectedPairRelayed(report: RTCStatsReport): boolean | null {

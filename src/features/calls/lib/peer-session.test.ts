@@ -2,15 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CallRole, SignalType } from '@lib/e2ee/call-crypto';
 import {
   AUDIO_MAX_BITRATE,
+  AUDIO_UNSTABLE_HOLD_MS,
   AUDIO_UNSTABLE_JITTER_TARGET_MS,
   NETWORK_CHANGE_RECOVER_MS,
   CONNECT_RESTART_DELAY_MS,
   FAILED_RELAY_AFTER_MS,
   INITIAL_RELAY_FALLBACK_MS,
   KEEPALIVE_INTERVAL_MS,
+  RELAY_PROBE_BACKOFF_MS,
   RELAY_PROBE_INTERVAL_MS,
-  MAX_RELAY_PROBES,
-  RELAY_PROBE_SLOW_INTERVAL_MS,
+  RELAY_PROBE_SETTLE_MS,
+  RELAY_PROBE_STABLE_MS,
+  relayProbeDelay,
+  cameraVideoCodecs,
+  iceUfrag,
+  withoutCandidates,
   directServers,
   hasRelay,
   restartUsesRelay,
@@ -168,6 +174,15 @@ describe('helpers', () => {
     for (const raw of ['', 'x', '{"t":"mute"}', '{"t":"screen"}', '{"t":"screen","on":1}', '{"t":"mute","on":"yes"}', '{"t":"other"}', '[]', 5, `{"t":"hangup","pad":"${'a'.repeat(300)}"}`]) {
       expect(parseControlMessage(raw)).toBeNull();
     }
+  });
+
+  it('strips gathered candidates from an sdp and reads its ice ufrag', () => {
+    const sdp = 'v=0\r\na=ice-ufrag:abcd\r\na=candidate:1 1 udp 1 10.0.0.1 5000 typ host\r\na=end-of-candidates\r\na=mid:0\r\n';
+
+    expect(withoutCandidates(sdp)).toBe('v=0\r\na=ice-ufrag:abcd\r\na=mid:0\r\n');
+    expect(withoutCandidates('v=0\na=candidate:1 x\n')).toBe('v=0\n');
+    expect(iceUfrag(sdp)).toBe('abcd');
+    expect(iceUfrag('v=0\r\n')).toBeNull();
   });
 });
 
@@ -349,6 +364,49 @@ describe('candidate hygiene', () => {
     }
     expect(h.connection.added.length).toBeLessThanOrEqual(MAX_REMOTE_CANDIDATES);
   });
+
+  async function exhaustCandidates(h: Harness): Promise<void> {
+    for (let index = 0; index < MAX_REMOTE_CANDIDATES; index += 1) {
+      await h.session.receiveSignal('candidate', candidatePayload(HOST));
+    }
+    const before = h.connection.added.length;
+    await h.session.receiveSignal('candidate', candidatePayload(HOST));
+    expect(h.connection.added).toHaveLength(before);
+  }
+
+  it('accepts a fresh batch of remote candidates after the peer announces an ice restart', async () => {
+    const h = build('caller');
+    h.session.start();
+    await settle();
+    await h.session.receiveSignal('answer', remoteDescription('answer'));
+    await exhaustCandidates(h);
+
+    await h.session.receiveSignal('ice-restart', {});
+    const before = h.connection.added.length;
+    await h.session.receiveSignal('candidate', candidatePayload(RELAY));
+
+    expect(h.connection.added).toHaveLength(before + 1);
+  });
+
+  it('accepts a fresh batch of remote candidates when the remote ice credentials change', async () => {
+    const h = build('callee');
+    h.session.start();
+    const offer = (ufrag: string) => ({
+      description: { type: 'offer', sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\na=fingerprint:sha-256 ${REMOTE_FP}\r\n` },
+      fingerprints: [`sha-256 ${REMOTE_FP}`],
+    });
+    await h.session.receiveSignal('offer', offer('first'));
+    await exhaustCandidates(h);
+
+    await h.session.receiveSignal('offer', offer('first'));
+    const same = h.connection.added.length;
+    await h.session.receiveSignal('candidate', candidatePayload(HOST));
+    expect(h.connection.added).toHaveLength(same);
+
+    await h.session.receiveSignal('offer', offer('second'));
+    await h.session.receiveSignal('candidate', candidatePayload(RELAY));
+    expect(h.connection.added).toHaveLength(same + 1);
+  });
 });
 
 describe('ice restart', () => {
@@ -413,11 +471,12 @@ describe('ice restart', () => {
     expect(h.connection.restartCalls).toBe(1);
   });
 
-  it('starts direct only and falls back to the relay when nothing connects within 8 seconds', async () => {
+  it('offers the relay from the first attempt and restarts when nothing connects within 8 seconds', async () => {
     const h = build('caller');
     h.session.start();
     await settle();
-    expect(JSON.stringify(h.connection.configuration.iceServers)).not.toContain('turn:');
+    expect(h.connection.configuration.iceServers).toEqual(TURN_SERVERS);
+    expect(h.connection.configuration.iceTransportPolicy).toBe('all');
 
     await vi.advanceTimersByTimeAsync(INITIAL_RELAY_FALLBACK_MS - 1);
     expect(h.connection.restartCalls).toBe(0);
@@ -425,6 +484,12 @@ describe('ice restart', () => {
 
     expect(h.connection.restartCalls).toBe(1);
     expect(JSON.stringify(h.connection.configuration.iceServers)).toContain('turn:');
+  });
+
+  it('starts with the direct servers only when the server sent no relay', () => {
+    const h = build('caller', { iceServers: [{ urls: 'stun:stun.example:3478' }] });
+
+    expect(h.connection.configuration.iceServers).toEqual([{ urls: ['stun:stun.example:3478'] }]);
   });
 
   it('does not restart on the connect timer once connected', async () => {
@@ -950,10 +1015,10 @@ describe('credential refresh', () => {
     expect(h.connection.restartCalls).toBe(restarts);
   });
 
-  it('moves a relayed call onto each refreshed credential with one ice restart, because the server revokes the previous one', async () => {
-    const fresh = [{ urls: 'turn:fresh.example:3478', username: 'n', credential: 'k' }];
-    const refresh = vi.fn().mockResolvedValue({ iceServers: fresh });
-    const h = build('caller', { refreshIceServers: refresh });
+  it('moves a relayed call onto each new credential with one ice restart, so the allocation never outlives its credential', async () => {
+    const fresh = (credential: string) => ({ iceServers: [{ urls: 'turn:fresh.example:3478', username: 'n', credential }] });
+    const refresh = vi.fn().mockResolvedValueOnce(fresh('k1')).mockResolvedValueOnce(fresh('k2'));
+    const h = build('caller', { refreshIceServers: refresh, canProbeDirect: () => false });
     relayed(h.connection);
     h.session.start();
     await settle();
@@ -971,9 +1036,25 @@ describe('credential refresh', () => {
     expect(h.connection.restartCalls).toBe(restarts + 2);
   });
 
+  it('keeps a relayed call on its route when the refresh returns the credential it already uses', async () => {
+    const refresh = vi.fn().mockResolvedValue({ iceServers: TURN_SERVERS });
+    const h = build('caller', { refreshIceServers: refresh, canProbeDirect: () => false });
+    relayed(h.connection);
+    h.session.start();
+    await settle();
+    h.connection.setIce('connected');
+    const restarts = h.connection.restartCalls;
+
+    await vi.advanceTimersByTimeAsync(CREDENTIAL_REFRESH_MS * 2);
+    await settle();
+
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(h.connection.restartCalls).toBe(restarts);
+  });
+
   it('does not restart a relayed call when the refresh brings nothing', async () => {
     const refresh = vi.fn().mockResolvedValue(null);
-    const h = build('caller', { refreshIceServers: refresh });
+    const h = build('caller', { refreshIceServers: refresh, canProbeDirect: () => false });
     relayed(h.connection);
     h.session.start();
     await settle();
@@ -1012,7 +1093,7 @@ describe('credential refresh', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it('fetches fresh relay credentials before falling back to the relay once they were dropped', async () => {
+  it('fetches fresh relay credentials before restarting once they were dropped', async () => {
     const fresh = [{ urls: 'stun:stun.example:3478' }, { urls: 'turn:fresh.example:3478', username: 'n2', credential: 'k2' }];
     const refresh = vi.fn().mockResolvedValue({ iceServers: fresh });
     const h = build('caller', { refreshIceServers: refresh });
@@ -1021,22 +1102,43 @@ describe('credential refresh', () => {
     await verify(h);
     h.session.dropRelayCredentials();
     h.connection.setIce('failed');
-    await settle();
-    expect(refresh).not.toHaveBeenCalled();
-    expect(JSON.stringify(h.connection.configuration.iceServers)).not.toContain('turn:');
-
-    await vi.advanceTimersByTimeAsync(30_000);
 
     expect(refresh).toHaveBeenCalledTimes(1);
+    expect(h.connection.restartCalls).toBe(0);
+    await settle();
     expect(h.connection.configuration.iceServers).toEqual(fresh);
-    const restartsAfterRefresh = h.connection.restartCalls;
+    expect(h.connection.restartCalls).toBe(1);
 
     h.connection.setIce('connected');
     await settle();
     h.connection.setIce('failed');
+    expect(h.connection.restartCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(h.connection.restartCalls).toBeGreaterThan(restartsAfterRefresh);
+  });
+
+  it('treats relay credentials past their expiry like dropped ones', async () => {
+    const fresh = [{ urls: 'turn:fresh.example:3478', username: 'n4', credential: 'k4' }];
+    const refresh = vi.fn().mockResolvedValue({ iceServers: fresh, expiresAt: Date.now() + CREDENTIAL_REFRESH_MS * 2 });
+    const h = build('caller', { refreshIceServers: refresh, iceExpiresAt: Date.now() + 5_000 });
+    h.session.start();
+    await settle();
+    await verify(h);
+
+    h.connection.setIce('failed');
+    expect(refresh).not.toHaveBeenCalled();
+    h.connection.setIce('connected');
+    await settle();
+    await vi.advanceTimersByTimeAsync(5_000);
+    h.connection.setIce('failed');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(h.connection.configuration.iceServers).toEqual(fresh);
+
+    h.connection.setIce('connected');
+    await settle();
+    h.connection.setIce('failed');
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('asks for relay credentials again on the next recovery attempt when fetching them after a drop failed', async () => {
@@ -1055,18 +1157,17 @@ describe('credential refresh', () => {
     expect(h.connection.configuration.iceServers).toEqual(fresh);
   });
 
-  it('keeps the direct-only configuration when a recovery does not need the relay, even after the credentials were dropped', async () => {
-    const refresh = vi.fn().mockResolvedValue({ iceServers: [{ urls: 'turn:fresh.example:3478', username: 'n', credential: 'k' }] });
-    const h = build('caller', { refreshIceServers: refresh });
+  it('restarts once without waiting when the relay credentials cannot be refreshed', async () => {
+    const h = build('caller');
     h.session.start();
     await settle();
     await verify(h);
     h.session.dropRelayCredentials();
-    h.connection.setIce('disconnected');
-    await vi.advanceTimersByTimeAsync(DISCONNECTED_RESTART_DELAY_MS);
 
-    expect(refresh).not.toHaveBeenCalled();
-    expect(JSON.stringify(h.connection.configuration.iceServers)).not.toContain('turn:');
+    h.connection.setIce('failed');
+    await settle();
+
+    expect(h.connection.restartCalls).toBe(1);
   });
 
   it('survives a failed refresh', async () => {
@@ -1155,6 +1256,19 @@ describe('codec preferences', () => {
     expect(screenAudioCodecs(capabilities('audio')).map((codec) => codec.mimeType)).toEqual(['audio/opus']);
   });
 
+  it('keeps a compact camera subset in the browser order plus the repair codecs, so a resent offer stays small', () => {
+    expect(cameraVideoCodecs(capabilities('video')).map((codec) => `${codec.mimeType} ${codec.sdpFmtpLine ?? ''}`.trim())).toEqual([
+      'video/VP8',
+      'video/VP9 profile-id=0',
+      'video/H264 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+      'video/AV1',
+      'video/rtx',
+      'video/red',
+      'video/ulpfec',
+    ]);
+    expect(cameraVideoCodecs(capabilities('video').filter((codec) => !['video/VP8', 'video/VP9', 'video/H264'].includes(codec.mimeType)))).toEqual([]);
+  });
+
   it('applies the preferences on the caller transceivers before the offer', async () => {
     const h = build('caller', { deps: { codecCapabilities: capabilities } });
     h.session.start();
@@ -1162,7 +1276,7 @@ describe('codec preferences', () => {
 
     const [audio, camera, screen, screenAudio] = h.connection.transceivers;
     expect(audio?.codecs?.map((codec) => codec.mimeType).slice(0, 2)).toEqual(['audio/red', 'audio/opus']);
-    expect(camera?.codecs).toBeNull();
+    expect(camera?.codecs?.map((codec) => codec.mimeType)).toEqual(['video/VP8', 'video/VP9', 'video/H264', 'video/AV1', 'video/rtx', 'video/red', 'video/ulpfec']);
     expect(screen?.codecs?.map((codec) => codec.mimeType)).toEqual(['video/VP9', 'video/AV1', 'video/VP8', 'video/H264', 'video/rtx']);
     expect(screenAudio?.codecs?.map((codec) => codec.mimeType)).toEqual(['audio/opus']);
   });
@@ -1179,6 +1293,7 @@ describe('codec preferences', () => {
 
     expect(h.connection.transceivers.every((transceiver) => transceiver.direction === 'sendrecv')).toBe(true);
     expect(h.connection.transceivers[0]?.codecs?.[0]?.mimeType).toBe('audio/red');
+    expect(h.connection.transceivers[1]?.codecs?.[0]?.mimeType).toBe('video/VP8');
     expect(h.connection.transceivers[2]?.codecs?.map((codec) => codec.mimeType)).toEqual(['video/VP9', 'video/AV1', 'video/VP8', 'video/H264', 'video/rtx']);
     expect(h.signals.map((signal) => signal.type)).toEqual(['answer']);
   });
@@ -1328,7 +1443,7 @@ describe('screen share transport', () => {
     expect(camera()).toBe('maintain-framerate');
   });
 
-  it('buffers the incoming voice longer while the network is unstable and restores the browser default afterwards', async () => {
+  it('buffers the incoming voice longer while the network is unstable and restores the browser default at least 30 seconds later', async () => {
     const h = await verifiedCaller();
     const voice = h.connection.transceivers[0]!.receiver;
     const screenAudio = h.connection.transceivers[3]!.receiver;
@@ -1337,7 +1452,31 @@ describe('screen share transport', () => {
     expect(voice.jitterBufferTarget).toBe(AUDIO_UNSTABLE_JITTER_TARGET_MS);
     expect(screenAudio.jitterBufferTarget).toBeNull();
 
+    await vi.advanceTimersByTimeAsync(10_000);
     await h.session.setNetworkUnstable(false);
+    expect(voice.jitterBufferTarget).toBe(AUDIO_UNSTABLE_JITTER_TARGET_MS);
+    await vi.advanceTimersByTimeAsync(AUDIO_UNSTABLE_HOLD_MS - 10_000 - 1);
+    expect(voice.jitterBufferTarget).toBe(AUDIO_UNSTABLE_JITTER_TARGET_MS);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(voice.jitterBufferTarget).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(AUDIO_UNSTABLE_HOLD_MS);
+    await h.session.setNetworkUnstable(true);
+    await h.session.setNetworkUnstable(false);
+    await vi.advanceTimersByTimeAsync(AUDIO_UNSTABLE_HOLD_MS - 1);
+    await h.session.setNetworkUnstable(true);
+    await vi.advanceTimersByTimeAsync(AUDIO_UNSTABLE_HOLD_MS);
+    expect(voice.jitterBufferTarget).toBe(AUDIO_UNSTABLE_JITTER_TARGET_MS);
+  });
+
+  it('restores the browser voice buffer at once when the network calmed after the hold', async () => {
+    const h = await verifiedCaller();
+    const voice = h.connection.transceivers[0]!.receiver;
+
+    await h.session.setNetworkUnstable(true);
+    await vi.advanceTimersByTimeAsync(AUDIO_UNSTABLE_HOLD_MS);
+    await h.session.setNetworkUnstable(false);
+
     expect(voice.jitterBufferTarget).toBeNull();
   });
 
@@ -1876,25 +2015,27 @@ describe('connection recovery', () => {
     expect(hasRelay([{ urls: ['stun:a', 'turns:b'] }])).toBe(true);
   });
 
-  it('uses the relay only after two direct attempts or 10 seconds of failure', () => {
+  it('uses the relay after the first connection, or after two direct attempts or 10 seconds of failure', () => {
     expect(restartUsesRelay(0, 0, 1_000)).toBe(false);
     expect(restartUsesRelay(1, 0, 9_999)).toBe(false);
     expect(restartUsesRelay(2, 0, 1_000)).toBe(true);
     expect(restartUsesRelay(0, 0, FAILED_RELAY_AFTER_MS)).toBe(true);
+    expect(restartUsesRelay(0, 0, 1_000, true)).toBe(true);
     expect([1, 2, 3, 4, 5, 9].map(retryDelay)).toEqual([3_000, 5_000, 8_000, 13_000, 15_000, 15_000]);
   });
 
-  it('waits on disconnected, restarts direct twice with backoff, then adds the relay', async () => {
+  it('waits on disconnected and keeps the relay in every restart with backoff', async () => {
     const { h, restarts } = await verifiedCall();
     h.connection.setIce('disconnected');
     await vi.advanceTimersByTimeAsync(DISCONNECTED_RESTART_DELAY_MS);
-    expect(restarts).toEqual([{ reason: 'disconnected', relay: false }]);
-    expect(relayInConfig(h)).toBe(false);
+    expect(restarts).toEqual([{ reason: 'disconnected', relay: true }]);
+    expect(relayInConfig(h)).toBe(true);
 
     await vi.advanceTimersByTimeAsync(retryDelay(1));
-    expect(restarts.at(-1)).toEqual({ reason: 'retry', relay: false });
+    expect(restarts.at(-1)).toEqual({ reason: 'retry', relay: true });
     await vi.advanceTimersByTimeAsync(retryDelay(2));
     expect(restarts.at(-1)).toEqual({ reason: 'retry', relay: true });
+    expect(restarts).toHaveLength(3);
     expect(relayInConfig(h)).toBe(true);
     expect(h.statuses).toContain('interrupted');
   });
@@ -1902,13 +2043,13 @@ describe('connection recovery', () => {
   it('stops retrying and resets the attempts once connected again', async () => {
     const { h, restarts } = await verifiedCall();
     h.connection.setIce('failed');
-    expect(restarts).toEqual([{ reason: 'failed', relay: false }]);
+    expect(restarts).toEqual([{ reason: 'failed', relay: true }]);
     h.connection.setIce('connected');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(restarts).toHaveLength(1);
 
     h.connection.setIce('failed');
-    expect(restarts.at(-1)).toEqual({ reason: 'failed', relay: false });
+    expect(restarts.at(-1)).toEqual({ reason: 'failed', relay: true });
   });
 
   it('only recovers on online or resync when ICE is actually unhealthy', async () => {
@@ -1920,7 +2061,66 @@ describe('connection recovery', () => {
 
     h.connection.iceConnectionState = 'disconnected';
     h.session.recoverIfUnhealthy('online');
-    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+    expect(restarts).toEqual([{ reason: 'online', relay: true }]);
+  });
+
+  it('never restarts on online or resync while the first connection is still checking', async () => {
+    const restarts: string[] = [];
+    const h = build('caller', { onRestart: (reason) => restarts.push(reason) });
+    h.session.start();
+    await settle();
+    h.connection.setIce('checking');
+
+    h.session.recoverIfUnhealthy('resync');
+    h.session.recoverIfUnhealthy('online');
+    expect(restarts).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(INITIAL_RELAY_FALLBACK_MS);
+    expect(restarts).toEqual(['connect-timeout']);
+  });
+
+  it('never restarts on online or resync inside the disconnected grace period', async () => {
+    const { h, restarts } = await verifiedCall();
+    h.connection.setIce('disconnected');
+
+    h.session.recoverIfUnhealthy('resync');
+    h.session.recoverIfUnhealthy('online');
+    expect(restarts).toEqual([]);
+
+    h.connection.setIce('connected');
+    await vi.advanceTimersByTimeAsync(DISCONNECTED_RESTART_DELAY_MS * 2);
+    expect(restarts).toEqual([]);
+    expect(h.connection.restartCalls).toBe(0);
+  });
+
+  it('restarts a connected route that stopped delivering media, once per stall', async () => {
+    const { h, restarts } = await verifiedCall();
+
+    h.session.recoverStalled();
+    expect(restarts).toEqual([{ reason: 'stalled', relay: true }]);
+    expect(h.connection.restartCalls).toBe(1);
+    expect(h.statuses).not.toContain('interrupted');
+
+    h.connection.setIce('disconnected');
+    h.session.recoverStalled();
+    h.connection.setIce('failed');
+    h.session.recoverStalled();
+    expect(restarts.filter((entry) => entry.reason === 'stalled')).toHaveLength(1);
+  });
+
+  it('refreshes dropped relay credentials before restarting a stalled route', async () => {
+    const fresh = [{ urls: 'turn:fresh.example:3478', username: 'n5', credential: 'k5' }];
+    const refresh = vi.fn().mockResolvedValue({ iceServers: fresh });
+    const { h } = await verifiedCall({ refreshIceServers: refresh });
+    h.session.dropRelayCredentials();
+
+    h.session.recoverStalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(h.connection.restartCalls).toBe(0);
+    await settle();
+
+    expect(h.connection.configuration.iceServers).toEqual(fresh);
+    expect(h.connection.restartCalls).toBe(1);
   });
 
   it('sends the pending offer again when the first one was lost before the call ever connected', async () => {
@@ -1936,6 +2136,35 @@ describe('connection recovery', () => {
     await settle();
 
     expect(offers()).toBe(sent + 1);
+  });
+
+  it('resends the pending offer without the gathered candidates so it stays inside the signal size limit', async () => {
+    const h = build('caller');
+    h.session.start();
+    await settle();
+    h.connection.localDescription = { type: 'offer', sdp: `v=0\r\na=fingerprint:sha-256 ${LOCAL_FP}\r\na=${HOST}\r\na=${RELAY}\r\na=end-of-candidates\r\n` };
+
+    h.session.recoverIfUnhealthy('resync');
+
+    const resent = h.signals.filter((signal) => signal.type === 'offer').at(-1)!.payload;
+    expect(resent.description).toEqual({ type: 'offer', sdp: `v=0\r\na=fingerprint:sha-256 ${LOCAL_FP}\r\n` });
+    expect(resent.fingerprints).toEqual([`sha-256 ${LOCAL_FP}`]);
+  });
+
+  it('ignores an oversized description once connected instead of ending the call, and still rejects one before', async () => {
+    const oversized = (type: 'offer' | 'answer') => ({
+      description: { type, sdp: `v=0\r\na=fingerprint:sha-256 ${REMOTE_FP}\r\n${'a=x\r\n'.repeat(4_000)}` },
+      fingerprints: [`sha-256 ${REMOTE_FP}`],
+    });
+    const { h } = await verifiedCall();
+    await h.session.receiveSignal('offer', oversized('offer'));
+    expect(h.fatals).toEqual([]);
+
+    const early = build('caller');
+    early.session.start();
+    await settle();
+    await early.session.receiveSignal('answer', oversized('answer'));
+    expect(early.fatals).toEqual(['invalid-description']);
   });
 
   it('keeps resending the pending offer on the retry ladder while the first connection never comes up', async () => {
@@ -1986,7 +2215,7 @@ describe('connection recovery', () => {
     expect(parseControlMessage('{"t":"ping"}')).toEqual({ t: 'ping' });
   });
 
-  it('probes back to a direct route every minute while relayed, only when the call allows it', async () => {
+  it('probes back to a direct route a minute after relaying, only when the call allows it', async () => {
     let allowed = false;
     const { h, restarts } = await verifiedCall({ canProbeDirect: () => allowed });
     h.connection.setIce('disconnected');
@@ -2020,7 +2249,7 @@ describe('connection recovery', () => {
     expect(restarts).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+    expect(restarts).toEqual([{ reason: 'online', relay: true }]);
     expect(h.connection.restartCalls).toBe(1);
   });
 
@@ -2059,7 +2288,7 @@ describe('connection recovery', () => {
     h.session.recoverIfUnhealthy('online');
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(restarts).toEqual([{ reason: 'online', relay: false }]);
+    expect(restarts).toEqual([{ reason: 'online', relay: true }]);
   });
 
   it('drops the network change check when the call closes', async () => {
@@ -2103,29 +2332,77 @@ describe('recovery review hardening', () => {
     expect(restarts).toHaveLength(2);
   });
 
-  it('keeps probing for a direct route for the whole call, every five minutes after three relayed probes, and speeds up after a network change', async () => {
+  async function relayedCall() {
     const { h, restarts } = await verifiedCall({ canProbeDirect: () => true });
-    h.connection.setIce('disconnected');
-    await vi.advanceTimersByTimeAsync(DISCONNECTED_RESTART_DELAY_MS + retryDelay(1) + retryDelay(2));
     relayed(h.connection);
     h.connection.setIce('connected');
     await settle();
     const base = restarts.length;
+    return { h, probes: () => restarts.slice(base).filter((entry) => entry.reason === 'probe').length };
+  }
 
-    const probes = () => restarts.slice(base).filter((entry) => entry.reason === 'probe').length;
-    await vi.advanceTimersByTimeAsync(RELAY_PROBE_INTERVAL_MS * (MAX_RELAY_PROBES + 1));
-    expect(probes()).toBe(MAX_RELAY_PROBES + 1);
-    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SLOW_INTERVAL_MS - 1_000);
-    expect(probes()).toBe(MAX_RELAY_PROBES + 1);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(probes()).toBe(MAX_RELAY_PROBES + 2);
-    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SLOW_INTERVAL_MS * 6);
-    expect(probes()).toBe(MAX_RELAY_PROBES + 8);
+  it('backs the relay probe off to 1, 2, 5 and then 15 minutes', () => {
+    expect([0, 1, 2, 3, 7].map(relayProbeDelay)).toEqual([60_000, 120_000, 300_000, 900_000, 900_000]);
+    expect(RELAY_PROBE_BACKOFF_MS[0]).toBe(RELAY_PROBE_INTERVAL_MS);
+  });
+
+  it('keeps probing for a direct route for the whole call with a growing gap, and a network change does not speed it up', async () => {
+    const { h, probes } = await relayedCall();
+
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[0]!);
+    expect(probes()).toBe(1);
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS + RELAY_PROBE_BACKOFF_MS[1]! - 1);
+    expect(probes()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probes()).toBe(2);
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS + RELAY_PROBE_BACKOFF_MS[2]!);
+    expect(probes()).toBe(3);
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS + RELAY_PROBE_BACKOFF_MS[3]!);
+    expect(probes()).toBe(4);
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS + RELAY_PROBE_BACKOFF_MS[3]!);
+    expect(probes()).toBe(5);
 
     h.session.recoverIfUnhealthy('online');
     h.connection.setIce('connected');
     await settle();
-    await vi.advanceTimersByTimeAsync(RELAY_PROBE_INTERVAL_MS);
-    expect(probes()).toBe(MAX_RELAY_PROBES + 9);
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[0]!);
+    expect(probes()).toBe(5);
+  });
+
+  it('counts a direct route that fails within three minutes as a failed probe', async () => {
+    const { h, probes } = await relayedCall();
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[0]!);
+    expect(probes()).toBe(1);
+    h.connection.stats.clear();
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS);
+
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_STABLE_MS / 2);
+    h.connection.setIce('failed');
+    relayed(h.connection);
+    h.connection.setIce('connected');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[1]! - 1);
+    expect(probes()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probes()).toBe(2);
+  });
+
+  it('forgets the failed probes only after three minutes of a stable direct route', async () => {
+    const { h, probes } = await relayedCall();
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[0]! + RELAY_PROBE_SETTLE_MS + RELAY_PROBE_BACKOFF_MS[1]!);
+    expect(probes()).toBe(2);
+    h.connection.stats.clear();
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_SETTLE_MS);
+
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_STABLE_MS);
+    relayed(h.connection);
+    h.connection.setIce('connected');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(RELAY_PROBE_BACKOFF_MS[0]! - 1);
+    expect(probes()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probes()).toBe(3);
   });
 });

@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { RELAY_UNKNOWN, STABLE, STATS_INTERVAL_MS, nextInstability, nextRelay, qualityBars, qualityTone, readQuality, selectedPairRelayed, type InstabilityState } from './call-stats';
+import {
+  NO_STALL,
+  RELAY_UNKNOWN,
+  STABLE,
+  STALL_RETRY_TICKS,
+  STALL_TICKS,
+  STATS_INTERVAL_MS,
+  UNSTABLE_CALM_MS,
+  UNSTABLE_CALM_RESET_MS,
+  UNSTABLE_MAX_CALM_MS,
+  nextInstability,
+  nextRelay,
+  nextStall,
+  qualityBars,
+  qualityTone,
+  readQuality,
+  selectedPairRelayed,
+  type InstabilityState,
+  type StallState,
+} from './call-stats';
 
 function report(entries: Array<Record<string, unknown>>): RTCStatsReport {
   return new Map(entries.map((entry, index) => [String(index), entry]));
@@ -191,9 +210,85 @@ describe('instability detector', () => {
     expect(run([0.05, 0.05, 0.05])).toEqual([false, false, false]);
   });
 
-  it('recovers only after 4 seconds of low loss', () => {
-    expect(run([0.1, 0.1, 0.01, 0.01, 0.1])).toEqual([false, true, true, false, false]);
-    expect(run([0.1, 0.1, 0.01, 0.2, 0.01])).toEqual([false, true, true, true, true]);
+  it('recovers only after 20 seconds of low loss', () => {
+    const calm = Array.from({ length: UNSTABLE_CALM_MS / STATS_INTERVAL_MS }, () => 0.01);
+    const recovered = run([0.1, 0.1, ...calm]);
+    expect(recovered.at(-2)).toBe(true);
+    expect(recovered.at(-1)).toBe(false);
+    expect(run([0.1, 0.1, 0.01, 0.01, 0.01])).toEqual([false, true, true, true, true]);
+    expect(run([0.1, 0.1, ...calm.slice(1), 0.2, 0.01]).every((unstable, index) => index === 0 || unstable)).toBe(true);
+  });
+
+  it('doubles the calm it needs after each quick re-entry, up to two minutes, and forgets it after a long calm', () => {
+    let state: InstabilityState = STABLE;
+    let now = 10_000;
+    const step = (loss: number) => {
+      now += STATS_INTERVAL_MS;
+      state = nextInstability(state, loss, now);
+      return state;
+    };
+    const flap = () => {
+      step(0.1);
+      step(0.1);
+      expect(state.unstable).toBe(true);
+      let ticks = 0;
+      while (state.unstable) {
+        step(0);
+        ticks += 1;
+      }
+      return ticks * STATS_INTERVAL_MS;
+    };
+
+    expect(flap()).toBe(UNSTABLE_CALM_MS);
+    expect(flap()).toBe(UNSTABLE_CALM_MS * 2);
+    expect(flap()).toBe(UNSTABLE_CALM_MS * 4);
+    expect(flap()).toBe(UNSTABLE_MAX_CALM_MS);
+    expect(flap()).toBe(UNSTABLE_MAX_CALM_MS);
+
+    for (let elapsed = 0; elapsed <= UNSTABLE_CALM_RESET_MS; elapsed += STATS_INTERVAL_MS) {
+      step(0);
+    }
+    expect(flap()).toBe(UNSTABLE_CALM_MS);
+  });
+});
+
+describe('media stall detector', () => {
+  function run(samples: Array<number | null>, watching = true) {
+    let state: StallState = NO_STALL;
+    return samples.map((packets) => {
+      const reading = nextStall(state, packets, watching);
+      state = reading.state;
+      return reading;
+    });
+  }
+
+  it('flags a stall after two ticks without new audio packets and asks for one recovery', () => {
+    const readings = run([100, 150, 150, 150, 150]);
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true, true]);
+    expect(readings.map((reading) => reading.recover)).toEqual([false, false, false, true, false]);
+  });
+
+  it('asks again only after a long quiet stretch and clears as soon as packets flow', () => {
+    const quiet = Array.from({ length: STALL_TICKS + STALL_RETRY_TICKS }, () => 100);
+    const readings = run([100, ...quiet, 120]);
+    expect(readings.filter((reading) => reading.recover)).toHaveLength(2);
+    expect(readings.at(-1)).toMatchObject({ stalled: false, recover: false });
+  });
+
+  it('never flags a stall before the first packets arrived, without inbound audio or while not watching', () => {
+    expect(run([0, 0, 0, 0]).some((reading) => reading.stalled)).toBe(false);
+    expect(run([null, null, null]).some((reading) => reading.stalled)).toBe(false);
+    expect(run([100, 100, 100, 100], false).some((reading) => reading.stalled)).toBe(false);
+  });
+
+  it('treats counters that went backwards as a fresh baseline', () => {
+    const readings = run([500, 10, 10, 10]);
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true]);
+  });
+
+  it('reads the inbound audio packets for the detector', () => {
+    expect(readQuality(report([{ type: 'inbound-rtp', kind: 'audio', packetsReceived: 40 }, { type: 'inbound-rtp', kind: 'audio', packetsReceived: 2 }, { type: 'inbound-rtp', kind: 'video', packetsReceived: 900 }]), null).audioPackets).toBe(42);
+    expect(readQuality(report([{ type: 'inbound-rtp', kind: 'video', packetsReceived: 900 }]), null).audioPackets).toBeNull();
   });
 });
 

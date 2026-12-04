@@ -20,6 +20,13 @@ export const MAX_SIGNAL_WIRE_LENGTH = 16 * 1024;
 export const MAX_ENVELOPE_WIRE_LENGTH = 4 * 1024;
 const MAX_ID_LENGTH = 128;
 
+export class SignalTooLargeError extends Error {
+  constructor() {
+    super('Signal too large.');
+    this.name = 'SignalTooLargeError';
+  }
+}
+
 export interface EphemeralKeyPair {
   publicKey: Uint8Array;
   privateKey: Uint8Array;
@@ -437,7 +444,7 @@ export class SignalChannel {
     );
     const wire = JSON.stringify({ v: 1, type, seq, epoch, nonce: sodium.to_base64(nonce), ct: sodium.to_base64(ct) });
     if (wire.length > MAX_SIGNAL_WIRE_LENGTH) {
-      throw new Error('Signal too large.');
+      throw new SignalTooLargeError();
     }
     return wire;
   }

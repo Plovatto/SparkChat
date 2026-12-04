@@ -78,8 +78,19 @@ export class FakePeer implements PeerSessionLike {
     return true;
   }
   statsReport: Map<string, Record<string, unknown>> = new Map();
+  statsCalls = 0;
   getStats(): Promise<RTCStatsReport> {
+    this.statsCalls += 1;
     return Promise.resolve(this.statsReport as unknown as RTCStatsReport);
+  }
+  bandwidthReports: unknown[] = [];
+  refreshBandwidth(report?: RTCStatsReport): Promise<void> {
+    this.bandwidthReports.push(report);
+    return Promise.resolve();
+  }
+  stallRecoveries = 0;
+  recoverStalled(): void {
+    this.stallRecoveries += 1;
   }
   iceHealthy = true;
   isIceHealthy(): boolean {
