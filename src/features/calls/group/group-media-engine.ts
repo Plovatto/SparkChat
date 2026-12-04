@@ -881,15 +881,23 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (!call.state) {
       return [];
     }
-    return otherParticipants(call.state, call.selfId).map(({ userId }) => {
+    return otherParticipants(call.state, call.selfId).map(({ userId, media }) => {
       const direct = call.direct;
       if (call.route === 'direct' && direct?.peerId === userId) {
         const audio = direct.remote;
-        const camera = audio && audio.getVideoTracks().length > 0 ? audio : null;
-        return { userId, audio, camera, screen: direct.screen, speaking: this.speaking.isSpeaking(audio), decrypting: true };
+        const camera = media?.camera && audio && audio.getVideoTracks().length > 0 ? audio : null;
+        const screen = media?.screen ? direct.screen : null;
+        return { userId, audio, camera, screen, speaking: this.speaking.isSpeaking(audio), decrypting: true };
       }
       const streams = call.sfu?.streams(userId) ?? { audio: null, camera: null, screen: null };
-      return { userId, ...streams, speaking: this.speaking.isSpeaking(streams.audio), decrypting: this.decrypt.decrypting(userId) };
+      return {
+        userId,
+        audio: streams.audio,
+        camera: media?.camera ? streams.camera : null,
+        screen: media?.screen ? streams.screen : null,
+        speaking: this.speaking.isSpeaking(streams.audio),
+        decrypting: this.decrypt.decrypting(userId),
+      };
     });
   }
 
