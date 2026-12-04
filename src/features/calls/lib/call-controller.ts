@@ -219,6 +219,8 @@ export interface CallControllerDeps {
   isSocketReady?: () => boolean;
 }
 
+export type HandoverEvents = Pick<PeerSessionFactoryOptions, 'onConnection' | 'onFatal' | 'onRemoteStream' | 'onRemoteScreen' | 'onControl'>;
+
 export interface HandedOverCall {
   callId: string;
   kind: CallKind;
@@ -227,6 +229,9 @@ export interface HandedOverCall {
   screen: MediaStream | null;
   peerSession: PeerSessionLike | null;
   remoteStream: MediaStream | null;
+  remoteScreen: MediaStream | null;
+  remoteScreenInfo: ScreenInfo | null;
+  listen: (events: HandoverEvents) => void;
   release: () => void;
 }
 
@@ -284,6 +289,7 @@ interface Session {
   transferDeviceId: string | null;
   rawSignals: RawSignal[];
   seenTransfers: Set<string>;
+  handover?: HandoverEvents;
 }
 
 interface PendingIce {
@@ -298,7 +304,7 @@ function withMovie(info: ScreenInfo | null, movie: boolean): ScreenInfo | null {
   return info ? { ...info, movie } : null;
 }
 
-function toScreenInfo(stream: MediaStream): ScreenInfo | null {
+export function toScreenInfo(stream: MediaStream): ScreenInfo | null {
   try {
     const surface = describeShareSurface(stream);
     return surface ? { surface: surface.kind, label: surface.label } : null;
@@ -1008,18 +1014,30 @@ export class CallController {
     session.shareAudio = null;
     session.peerSession = null;
     let released = false;
+    const listen = (events: HandoverEvents) => {
+      if (!released) {
+        session.handover = events;
+      }
+    };
     const release = () => {
       if (released) {
         return;
       }
       released = true;
+      session.handover = undefined;
       peerSession?.close();
       voice?.close();
       shareAudio?.stop();
       this.deps.stopMedia(media?.stream ?? null);
       this.deps.stopMedia(screen);
     };
-    return { callId, kind, peerId, media, screen, peerSession, remoteStream: this.snapshot.remoteStream, release };
+    const { remoteStream, remoteScreenStream, remoteScreenOn } = this.snapshot;
+    return { callId, kind, peerId, media, screen, peerSession, remoteStream, remoteScreen: remoteScreenStream, remoteScreenInfo: remoteScreenOn ? this.describeRemoteScreen() : null, listen, release };
+  }
+
+  private describeRemoteScreen(): ScreenInfo {
+    const { remoteScreenSurface, remoteScreenLabel, remoteScreenAudio, remoteScreenMovie, remoteScreenPaused } = this.snapshot;
+    return { surface: remoteScreenSurface ?? 'unknown', label: remoteScreenLabel, audio: remoteScreenAudio, movie: remoteScreenMovie, paused: remoteScreenPaused };
   }
 
   dismissNotice(): void {
@@ -2305,6 +2323,7 @@ export class CallController {
         }
       },
       onConnection: (status) => {
+        session.handover?.onConnection(status);
         this.machine.dispatch({ type: 'media', callId: session.callId, status, at: this.deps.now() });
         if (status === 'interrupted' && this.session === session) {
           this.probeSocket();
@@ -2313,18 +2332,26 @@ export class CallController {
           this.update({ canShareScreen: session.peerSession.canShareScreen() });
         }
       },
-      onFatal: (detail) => this.machine.dispatch({ type: 'failure', callId: session.callId, detail }),
+      onFatal: (detail) => {
+        session.handover?.onFatal(detail);
+        this.machine.dispatch({ type: 'failure', callId: session.callId, detail });
+      },
       onRemoteStream: (stream) => {
+        session.handover?.onRemoteStream(stream);
         if (this.session === session) {
           this.update({ remoteStream: stream });
         }
       },
       onRemoteScreen: (stream) => {
+        session.handover?.onRemoteScreen(stream);
         if (this.session === session) {
           this.update({ remoteScreenStream: stream });
         }
       },
-      onControl: (message) => this.handleControl(session, message),
+      onControl: (message) => {
+        session.handover?.onControl(message);
+        this.handleControl(session, message);
+      },
       onDegrade: (step) => this.handleDegrade(session, step),
       onRestart: (reason) => {
         if (this.session === session) {

@@ -12,9 +12,9 @@ import { createKeyExchange } from './group-key-exchange';
 import type { GroupKeyManager } from './group-keys';
 import { GroupLocalMedia, type DeviceKind, type GroupMediaFailure } from './group-local-media';
 import { DecryptWatch, LinkMeter, SpeakingMeters } from './group-media-meters';
-import type { GroupMediaEngine, GroupMediaEngineDeps, GroupMediaSnapshot, GroupMediaStartInput, GroupRemoteMedia } from './group-media-types';
+import type { GroupMediaEngine, GroupMediaEngineDeps, GroupMediaSnapshot, GroupMediaStartInput, GroupRemoteMedia, GroupRemoteShare, ScreenShareResult } from './group-media-types';
 import { GroupPulls, type PullTarget } from './group-pulls';
-import { SfuRoute, type EncodingPlan } from './group-sfu-route';
+import { SfuRoute, type EncodingPlan, type SfuStreams } from './group-sfu-route';
 import { PullHealth } from './pull-health';
 import { pullRetryDelay } from './pull-planner';
 import { createSerialQueue } from './serial-queue';
@@ -32,6 +32,7 @@ const EMPTY_SNAPSHOT: GroupMediaSnapshot = {
   muted: false,
   cameraOn: false,
   screenSharing: false,
+  screenPaused: false,
   movieMode: false,
   route: null,
   remotes: [],
@@ -40,6 +41,9 @@ const EMPTY_SNAPSHOT: GroupMediaSnapshot = {
   selfSpeaking: false,
   failure: null,
 };
+
+const NO_SHARE: GroupRemoteShare = { screenAudio: null, screenPaused: false, screenSurface: null, screenLabel: null, screenMovie: false };
+const NO_STREAMS: SfuStreams = { audio: null, camera: null, screen: null, screenAudio: null };
 
 const MAX_DEFERRED = 64;
 const MAX_EARLY_SIGNALS = 32;
@@ -87,6 +91,17 @@ function screenOwner(state: GroupCallServerState, selfId: string): string | null
   return otherParticipants(state, selfId).find((participant) => participant.media?.screen)?.userId ?? null;
 }
 
+function connectedSession(route: DirectRoute | null): PeerSessionLike | null {
+  return route?.status === 'connected' ? route.session() : null;
+}
+
+function sfuShareResult(sfu: SfuRoute, video: MediaStreamTrack): ScreenShareResult {
+  if (sfu.sends('screen', video)) {
+    return 'sharing';
+  }
+  return sfu.refusal('screen', video) === 'groupCall.screenBusy' ? 'busy' : 'failed';
+}
+
 class GroupMediaRunner implements GroupMediaEngine {
   private readonly deps: GroupMediaEngineDeps;
   private readonly listeners = new Set<() => void>();
@@ -108,11 +123,19 @@ class GroupMediaRunner implements GroupMediaEngine {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private planning = false;
   private replanRequested = false;
+  private sentScreenInfo: string | null = null;
   private snapshot: GroupMediaSnapshot = EMPTY_SNAPSHOT;
 
   constructor(deps: GroupMediaEngineDeps) {
     this.deps = deps;
-    this.media = new GroupLocalMedia(deps, () => void this.setScreen(false), (kind) => void this.replaceDevice(kind));
+    this.media = new GroupLocalMedia(deps, {
+      onScreenEnded: () => void this.setScreen(false),
+      onScreenPaused: () => {
+        this.pushScreenInfo();
+        this.changed();
+      },
+      onDeviceEnded: (kind) => void this.replaceDevice(kind),
+    });
     this.speaking = new SpeakingMeters(deps.monitorSpeaking, () => this.changed());
     this.decrypt = new DecryptWatch(() => deps.now(), () => this.changed(), () => this.requestKeySync());
     this.pulls = new GroupPulls(() => this.pullTarget());
@@ -148,7 +171,10 @@ class GroupMediaRunner implements GroupMediaEngine {
     this.media.adopt(taken);
     this.failure = taken.failure;
     this.speaking.watch(taken.stream);
-    this.statsTimer = setInterval(() => void this.sampleStats(), STATS_INTERVAL_MS);
+    this.statsTimer = setInterval(() => {
+      void this.sampleStats();
+      this.pushScreenInfo();
+    }, STATS_INTERVAL_MS);
     const deferred = this.deferred ?? [];
     this.deferred = null;
     this.changed();
@@ -239,37 +265,58 @@ class GroupMediaRunner implements GroupMediaEngine {
     return true;
   }
 
-  async setScreen(on: boolean): Promise<boolean> {
+  async setScreen(on: boolean): Promise<ScreenShareResult> {
     const call = this.call;
     if (!call) {
-      return false;
+      return on ? 'failed' : 'stopped';
     }
     if (!on) {
       if (this.media.dropScreen()) {
+        this.sentScreenInfo = null;
         this.changed();
         await this.afterLocalChange(call, (session) => session.setScreenTracks(null));
       }
-      return true;
+      return 'stopped';
     }
     if (this.media.screen) {
-      return true;
+      return 'sharing';
     }
     if (this.othersShare(call)) {
-      return false;
+      return 'busy';
     }
     const stream = await this.media.acquireScreen(this.media.movieMode && call.route === 'direct');
     const video = stream?.getVideoTracks()[0];
-    if (!stream || !video || this.call !== call || this.media.screen || this.othersShare(call)) {
+    if (!stream || !video) {
       this.deps.stopMedia(stream);
-      return false;
+      return 'cancelled';
+    }
+    const refused = this.call !== call ? 'failed' : this.media.screen ? 'sharing' : this.othersShare(call) ? 'busy' : null;
+    if (refused) {
+      this.deps.stopMedia(stream);
+      return refused;
     }
     this.media.adoptScreen(stream);
-    this.changed();
-    const shared = await this.shareScreen(call, video);
-    if (!shared && this.media.screen === stream) {
-      await this.setScreen(false);
+    return this.publishScreen(call, stream, video);
+  }
+
+  async changeScreenSource(): Promise<ScreenShareResult> {
+    const call = this.call;
+    const current = this.media.screen;
+    if (!call || !current) {
+      return 'stopped';
     }
-    return shared;
+    const stream = await this.media.acquireScreen(this.media.movieMode && call.route === 'direct');
+    const video = stream?.getVideoTracks()[0];
+    if (!stream || !video) {
+      this.deps.stopMedia(stream);
+      return 'cancelled';
+    }
+    if (this.call !== call || this.media.screen !== current) {
+      this.deps.stopMedia(stream);
+      return 'failed';
+    }
+    this.media.replaceScreen(stream);
+    return this.publishScreen(call, stream, video);
   }
 
   async setMovieMode(on: boolean): Promise<boolean> {
@@ -403,6 +450,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     this.media.reset();
     this.failure = null;
     this.quality = null;
+    this.sentScreenInfo = null;
     this.preferred.clear();
     if (this.snapshot !== EMPTY_SNAPSHOT) {
       this.snapshot = EMPTY_SNAPSHOT;
@@ -457,6 +505,7 @@ class GroupMediaRunner implements GroupMediaEngine {
     call.detachCrypto = crypto.onEvent((event) => this.onFrameEvent(call, event));
     if (handed) {
       call.direct = new DirectRoute(handed.peerId, this.directHooks(call), [], handed);
+      call.direct.connect();
     }
     return call;
   }
@@ -626,6 +675,7 @@ class GroupMediaRunner implements GroupMediaEngine {
 
   private async applyMovie(call: ActiveCall, movie: boolean): Promise<void> {
     await Promise.all([this.media.applyMovie(movie), call.direct?.session()?.setMovieMode(movie).catch(() => undefined)]);
+    this.pushScreenInfo();
   }
 
   private onFrameEvent(call: ActiveCall, event: FrameCryptoEvent): void {
@@ -778,14 +828,36 @@ class GroupMediaRunner implements GroupMediaEngine {
     const session = route.linkSession();
     if (route.status === 'connected' && session) {
       call.directAttempts = 0;
-      session.setMuted(this.media.muted);
-      const screen = this.media.track('screen');
-      if (screen) {
-        void session.setScreenTracks(screen).catch(() => false);
-      }
+      this.syncDirect(session);
     }
     this.plan(call);
     this.changed();
+  }
+
+  private syncDirect(session: PeerSessionLike): void {
+    session.setMuted(this.media.muted);
+    const audio = this.media.track('audio');
+    void Promise.all([
+      audio ? session.setAudioTrack(audio) : undefined,
+      session.setVideoTrack(this.media.track('camera')),
+      this.media.screen ? this.sendScreen(session) : undefined,
+    ]).catch(() => undefined);
+  }
+
+  private sendScreen(session: PeerSessionLike): Promise<boolean> {
+    const info = this.media.screenInfo();
+    this.sentScreenInfo = JSON.stringify(info);
+    return session.setScreenTracks(this.media.track('screen'), this.media.track('screenAudio'), info).catch(() => false);
+  }
+
+  private pushScreenInfo(): void {
+    const info = this.media.screenInfo();
+    const key = JSON.stringify(info);
+    if (!info || key === this.sentScreenInfo) {
+      return;
+    }
+    this.sentScreenInfo = key;
+    connectedSession(this.call?.direct ?? null)?.updateScreenInfo(info);
   }
 
   private closeDirect(call: ActiveCall): void {
@@ -812,19 +884,31 @@ class GroupMediaRunner implements GroupMediaEngine {
     return call.state !== null && screenOwner(call.state, call.selfId) !== null;
   }
 
-  private async shareScreen(call: ActiveCall, video: MediaStreamTrack): Promise<boolean> {
+  private async publishScreen(call: ActiveCall, stream: MediaStream, video: MediaStreamTrack): Promise<ScreenShareResult> {
+    this.changed();
+    const result = await this.shareScreen(call, video);
+    if (result !== 'sharing' && this.media.screen === stream) {
+      await this.setScreen(false);
+    }
+    return result;
+  }
+
+  private async shareScreen(call: ActiveCall, video: MediaStreamTrack): Promise<ScreenShareResult> {
     const sfu = call.sfu;
-    const direct = call.direct?.linkSession() ?? null;
+    const direct = connectedSession(call.direct);
     const [onSfu, onDirect] = await Promise.all([
-      sfu?.opened ? sfu.sync().then(() => sfu.sends('screen', video), () => false) : true,
-      direct ? direct.setScreenTracks(video).catch(() => false) : true,
+      sfu?.opened ? sfu.sync().then(() => sfuShareResult(sfu, video), () => 'failed' as const) : ('sharing' as const),
+      direct ? this.sendScreen(direct) : true,
     ]);
-    return onSfu && onDirect;
+    if (onSfu !== 'sharing') {
+      return onSfu;
+    }
+    return onDirect ? 'sharing' : 'failed';
   }
 
   private async afterLocalChange(call: ActiveCall, toDirect: (session: PeerSessionLike) => Promise<unknown>): Promise<void> {
     const sfu = call.sfu;
-    const direct = call.direct?.linkSession() ?? null;
+    const direct = connectedSession(call.direct);
     await Promise.all([sfu?.opened ? sfu.sync().catch(() => undefined) : undefined, direct ? toDirect(direct).catch(() => undefined) : undefined]);
   }
 
@@ -895,14 +979,17 @@ class GroupMediaRunner implements GroupMediaEngine {
         const audio = direct.remote;
         const camera = audio && audio.getVideoTracks().length > 0 ? shownVideo(media?.camera, audio) : null;
         const screen = shownVideo(media?.screen, direct.screen);
-        return { userId, audio, camera, screen, speaking: this.speaking.isSpeaking(audio), decrypting: true };
+        const share = screen ? direct.remoteShare() : NO_SHARE;
+        return { userId, audio, camera, screen, ...share, speaking: this.speaking.isSpeaking(audio), decrypting: true };
       }
-      const streams = call.sfu?.streams(userId) ?? { audio: null, camera: null, screen: null };
+      const streams = call.sfu?.streams(userId) ?? NO_STREAMS;
       return {
         userId,
         audio: streams.audio,
         camera: shownVideo(media?.camera, streams.camera),
         screen: shownVideo(media?.screen, streams.screen),
+        ...NO_SHARE,
+        screenAudio: shownVideo(media?.screen, streams.screen) ? streams.screenAudio : null,
         speaking: this.speaking.isSpeaking(streams.audio),
         decrypting: this.decrypt.decrypting(userId),
       };
@@ -914,13 +1001,14 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (!call) {
       return;
     }
-    const { stream, screen, muted, cameraOn, movieMode } = this.media;
+    const { stream, screen, muted, cameraOn, movieMode, screenPaused } = this.media;
     this.snapshot = {
       localStream: stream,
       screenStream: screen,
       muted,
       cameraOn,
       screenSharing: screen !== null,
+      screenPaused: screen !== null && screenPaused,
       movieMode,
       route: call.route,
       remotes: this.remotes(call),

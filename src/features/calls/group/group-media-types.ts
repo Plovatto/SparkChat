@@ -8,6 +8,7 @@ import type { HandedOverCall, PeerSessionFactoryOptions, PeerSessionLike } from 
 import type { PeerLookup } from '../lib/call-peer';
 import type { QualityBars } from '../lib/call-stats';
 import type { GroupMediaState } from '../lib/media-state';
+import type { ShareSurfaceKind } from '../lib/share-surface';
 import type { DirectLinkOptions } from './direct-link';
 import type { FrameCrypto } from './frame-crypto';
 import type { GroupCallServerState } from './group-call-state';
@@ -24,7 +25,15 @@ export interface GroupEngineIo {
   requestIceServers: () => Promise<GroupCallIceServersResult | null>;
 }
 
-export interface GroupRemoteMedia {
+export interface GroupRemoteShare {
+  screenAudio: MediaStream | null;
+  screenPaused: boolean;
+  screenSurface: ShareSurfaceKind | null;
+  screenLabel: string | null;
+  screenMovie: boolean;
+}
+
+export interface GroupRemoteMedia extends GroupRemoteShare {
   userId: string;
   audio: MediaStream | null;
   camera: MediaStream | null;
@@ -33,12 +42,15 @@ export interface GroupRemoteMedia {
   decrypting: boolean;
 }
 
+export type ScreenShareResult = 'sharing' | 'stopped' | 'busy' | 'cancelled' | 'failed';
+
 export interface GroupMediaSnapshot {
   localStream: MediaStream | null;
   screenStream: MediaStream | null;
   muted: boolean;
   cameraOn: boolean;
   screenSharing: boolean;
+  screenPaused: boolean;
   movieMode: boolean;
   route: MediaRoute;
   remotes: GroupRemoteMedia[];
@@ -62,7 +74,8 @@ export interface GroupMediaEngine {
   receiveSignal(from: string, envelope: string): void;
   setMuted(muted: boolean): void;
   setCamera(on: boolean): Promise<boolean>;
-  setScreen(on: boolean): Promise<boolean>;
+  setScreen(on: boolean): Promise<ScreenShareResult>;
+  changeScreenSource(): Promise<ScreenShareResult>;
   setMovieMode(on: boolean): Promise<boolean>;
   switchMicrophone(): Promise<void>;
   switchCamera(): Promise<void>;

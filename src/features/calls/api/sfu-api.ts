@@ -1,8 +1,14 @@
 import { isRecord, toApiError, type ApiError } from '@lib/api/api-error';
 import { postSignedJson, type SessionAuth } from '@lib/api/session-auth';
 
-export type SfuTrackKind = 'audio' | 'camera' | 'screen';
+export type SfuTrackKind = 'audio' | 'camera' | 'screen' | 'screenAudio';
 export type SimulcastLayer = 'high' | 'low';
+
+export const SFU_TRACK_KINDS: readonly SfuTrackKind[] = ['audio', 'camera', 'screen', 'screenAudio'];
+
+export function carriesAudio(kind: SfuTrackKind): boolean {
+  return kind === 'audio' || kind === 'screenAudio';
+}
 
 export interface SfuNegotiation {
   sessionDescription?: RTCSessionDescriptionInit;
@@ -74,7 +80,7 @@ function requestSignal(session: AbortSignal): AbortSignal {
 }
 
 function isTrackKind(value: unknown): value is SfuTrackKind {
-  return value === 'audio' || value === 'camera' || value === 'screen';
+  return SFU_TRACK_KINDS.some((kind) => kind === value);
 }
 
 function readList<T>(value: unknown, read: Reader<T>): T[] | null {

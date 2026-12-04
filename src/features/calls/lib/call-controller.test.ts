@@ -3742,6 +3742,45 @@ describe('group capability and hand-over', () => {
     expect(media.leveler.closed).toBe(1);
   });
 
+  it('hands over the remote share with its state', async () => {
+    const { w, peer, callId } = await sharingCall();
+    const remoteScreen = { id: 'remote-screen' } as unknown as MediaStream;
+    peer.options.onRemoteScreen(remoteScreen);
+    peer.options.onControl({ t: 'screen', on: true, surface: 'browser', label: 'Docs', audio: true, paused: true });
+
+    const handed = w.a.controller.handOverToGroup(callId)!;
+
+    expect(handed.remoteScreen).toBe(remoteScreen);
+    expect(handed.remoteScreenInfo).toEqual({ surface: 'browser', label: 'Docs', audio: true, movie: false, paused: true });
+  });
+
+  it('forwards the detached link events to the group until release', async () => {
+    const { w, peer, callId } = await sharingCall();
+    const handed = w.a.controller.handOverToGroup(callId)!;
+    const events = { onConnection: vi.fn(), onFatal: vi.fn(), onRemoteStream: vi.fn(), onRemoteScreen: vi.fn(), onControl: vi.fn() };
+    const remoteScreen = { id: 'late-screen' } as unknown as MediaStream;
+
+    handed.listen(events);
+    peer.options.onConnection('interrupted');
+    peer.options.onRemoteScreen(remoteScreen);
+    peer.options.onControl({ t: 'screen', on: true });
+    peer.options.onFatal('dead');
+
+    expect(events.onConnection).toHaveBeenCalledWith('interrupted');
+    expect(events.onRemoteScreen).toHaveBeenCalledWith(remoteScreen);
+    expect(events.onControl).toHaveBeenCalledWith({ t: 'screen', on: true });
+    expect(events.onFatal).toHaveBeenCalledWith('dead');
+    expect(w.a.controller.getSnapshot().state.phase).toBe('idle');
+    expect(w.a.controller.getSnapshot().remoteScreenStream).not.toBe(remoteScreen);
+
+    handed.release();
+    peer.options.onFatal('late');
+    handed.listen(events);
+    peer.options.onFatal('later');
+
+    expect(events.onFatal).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves the handed-over media alone when the controller is disposed', async () => {
     const { w, media, peer, callId } = await sharingCall();
     w.a.controller.handOverToGroup(callId);

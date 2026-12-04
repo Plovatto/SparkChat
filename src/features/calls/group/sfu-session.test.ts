@@ -3,7 +3,7 @@ import { toApiError } from '@lib/api/api-error';
 import { FakeSfuConnection, type FakeTransceiver } from '../../../test/fake-rtc';
 import type { SfuApi, SfuTrackKind } from '../api/sfu-api';
 import { FALLBACK_STUN } from '../lib/call-controller';
-import { SCREEN_MAX_BITRATE } from '../lib/peer-session';
+import { SCREEN_AUDIO_MAX_BITRATE, SCREEN_MAX_BITRATE } from '../lib/peer-session';
 import type { FrameCrypto } from './frame-crypto';
 import { SFU_DISCONNECTED_GRACE_MS, SfuSession, type SfuRemoteTrack } from './sfu-session';
 import { AUDIO_SENDER_CAP, cameraEncodings } from './simulcast-layers';
@@ -282,6 +282,16 @@ describe('sfu session publish', () => {
     expect(transceiver(0).sendEncodings).toEqual([{ maxBitrate: SCREEN_MAX_BITRATE, scaleResolutionDownBy: 1, priority: 'medium' }]);
     expect(transceiver(0).codecs?.map((entry) => entry.mimeType)).toEqual(['video/VP8']);
     expect(transceiver(0).sender.getParameters().degradationPreference).toBe('maintain-resolution');
+  });
+
+  it('publishes the screen audio as encrypted Opus with the screen audio cap', async () => {
+    const { session, transceiver, senders } = await started();
+
+    await expect(session.publish('screenAudio', mic)).resolves.toBe(true);
+
+    expect(transceiver(0).codecs?.[0]?.mimeType).toBe('audio/opus');
+    expect(transceiver(0).sendEncodings).toEqual([{ maxBitrate: SCREEN_AUDIO_MAX_BITRATE, priority: 'medium' }]);
+    expect(senders).toEqual([[transceiver(0).sender, 'audio']]);
   });
 
   it('stops the transceiver and reports a track the server rejected', async () => {

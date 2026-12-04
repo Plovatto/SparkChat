@@ -36,23 +36,29 @@ export class FakeMediaStream {
   }
 }
 
-export type FakeTrack = MediaStreamTrack & { end: () => void };
+export type FakeTrack = MediaStreamTrack & { end: () => void; setMuted: (muted: boolean) => void };
 
 export function fakeTrack(kind: 'audio' | 'video'): FakeTrack {
-  const listeners = new Set<() => void>();
+  const listeners = new Map<string, Set<() => void>>();
+  const emit = (type: string) => listeners.get(type)?.forEach((listener) => listener());
   const track = {
     kind,
     id: `track-${++ids}`,
     enabled: true,
+    muted: false,
     readyState: 'live',
     stop: vi.fn(() => {
       track.readyState = 'ended';
     }),
-    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
-    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    addEventListener: (type: string, listener: () => void) => listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)),
+    removeEventListener: (type: string, listener: () => void) => listeners.get(type)?.delete(listener),
     end: () => {
       track.readyState = 'ended';
-      listeners.forEach((listener) => listener());
+      emit('ended');
+    },
+    setMuted: (muted: boolean) => {
+      track.muted = muted;
+      emit(muted ? 'mute' : 'unmute');
     },
   };
   return track as unknown as FakeTrack;

@@ -1,8 +1,10 @@
 import type { CallKind } from '@lib/e2ee/call-crypto';
 import type { SfuTrackKind } from '../api/sfu-api';
-import type { HandedOverCall } from '../lib/call-controller';
+import { toScreenInfo, type HandedOverCall } from '../lib/call-controller';
 import type { LocalMedia } from '../lib/media-devices';
 import type { GroupMediaState } from '../lib/media-state';
+import type { ScreenInfo } from '../lib/peer-session';
+import { shareAudioTrack } from '../lib/share-monitor';
 
 export type GroupMediaFailure = 'sfu-failed' | 'media-denied';
 
@@ -23,6 +25,12 @@ export interface TakenMedia {
   failure: GroupMediaFailure | null;
 }
 
+export interface LocalMediaEvents {
+  onScreenEnded: () => void;
+  onScreenPaused: () => void;
+  onDeviceEnded: (kind: DeviceKind) => void;
+}
+
 function adoptTracks(source: MediaStream | null): MediaStream | null {
   if (!source) {
     return null;
@@ -40,14 +48,13 @@ export class GroupLocalMedia {
   muted = false;
   cameraOn = false;
   movieMode = false;
+  screenPaused = false;
   private readonly deps: LocalMediaDeps;
-  private readonly onScreenEnded: () => void;
-  private readonly onDeviceEnded: (kind: DeviceKind) => void;
+  private readonly events: LocalMediaEvents;
 
-  constructor(deps: LocalMediaDeps, onScreenEnded: () => void, onDeviceEnded: (kind: DeviceKind) => void) {
+  constructor(deps: LocalMediaDeps, events: LocalMediaEvents) {
     this.deps = deps;
-    this.onScreenEnded = onScreenEnded;
-    this.onDeviceEnded = onDeviceEnded;
+    this.events = events;
   }
 
   async take(kind: CallKind, handover: HandedOverCall | null): Promise<TakenMedia> {
@@ -90,7 +97,19 @@ export class GroupLocalMedia {
     if (kind === 'camera') {
       return this.cameraOn ? (this.stream?.getVideoTracks()[0] ?? null) : null;
     }
+    if (kind === 'screenAudio') {
+      return shareAudioTrack(this.screen);
+    }
     return this.screen?.getVideoTracks()[0] ?? null;
+  }
+
+  screenInfo(): ScreenInfo | null {
+    const screen = this.screen;
+    if (!screen) {
+      return null;
+    }
+    const { surface, label } = toScreenInfo(screen) ?? { surface: 'unknown' as const, label: null };
+    return { surface, label, audio: shareAudioTrack(screen) !== null, movie: this.movieMode, paused: this.screenPaused };
   }
 
   setMuted(muted: boolean): void {
@@ -145,20 +164,31 @@ export class GroupLocalMedia {
 
   adoptScreen(stream: MediaStream): void {
     this.screen = stream;
-    stream.getVideoTracks()[0]?.addEventListener(
+    const video = stream.getVideoTracks()[0];
+    this.screenPaused = video?.muted === true;
+    video?.addEventListener(
       'ended',
       () => {
         if (this.screen === stream) {
-          this.onScreenEnded();
+          this.events.onScreenEnded();
         }
       },
       { once: true },
     );
+    video?.addEventListener('mute', () => this.pauseScreen(stream, true));
+    video?.addEventListener('unmute', () => this.pauseScreen(stream, false));
+  }
+
+  replaceScreen(stream: MediaStream): void {
+    const previous = this.screen;
+    this.adoptScreen(stream);
+    this.deps.stopMedia(previous);
   }
 
   dropScreen(): boolean {
     const stream = this.screen;
     this.screen = null;
+    this.screenPaused = false;
     this.deps.stopMedia(stream);
     return stream !== null;
   }
@@ -179,6 +209,14 @@ export class GroupLocalMedia {
     this.muted = false;
     this.cameraOn = false;
     this.movieMode = false;
+    this.screenPaused = false;
+  }
+
+  private pauseScreen(stream: MediaStream, paused: boolean): void {
+    if (this.screen === stream && this.screenPaused !== paused) {
+      this.screenPaused = paused;
+      this.events.onScreenPaused();
+    }
   }
 
   private swapTracks(previous: MediaStreamTrack[], track: MediaStreamTrack): void {
@@ -194,7 +232,7 @@ export class GroupLocalMedia {
       'ended',
       () => {
         if (this.track(kind) === track) {
-          this.onDeviceEnded(kind);
+          this.events.onDeviceEnded(kind);
         }
       },
       { once: true },

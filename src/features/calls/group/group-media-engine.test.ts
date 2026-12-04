@@ -4,8 +4,8 @@ import type { GroupCallKeyPayload } from '@lib/socket/socket-events';
 import { toApiError } from '@lib/api/api-error';
 import { FakeMediaStream, fakeStream as stream, fakeTrack, type FakeTrack } from '../../../test/fake-media';
 import { FakePeer } from '../../../test/fake-peer-session';
-import type { SfuApi, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
-import type { HandedOverCall, PeerSessionFactoryOptions } from '../lib/call-controller';
+import { carriesAudio, type SfuApi, type SfuTrackKind, type SimulcastLayer } from '../api/sfu-api';
+import type { HandedOverCall, HandoverEvents, PeerSessionFactoryOptions } from '../lib/call-controller';
 import { STATS_INTERVAL_MS } from '../lib/call-stats';
 import type { GroupMediaState } from '../lib/media-state';
 import type { DirectLinkOptions } from './direct-link';
@@ -145,7 +145,7 @@ class FakeSfu implements SfuSessionLike {
         continue;
       }
       const pull: OpenPull = { userId, kind, mid: String(this.nextMid++), layer: layer ?? null, source: source ?? null };
-      const track = fakeTrack(kind === 'audio' ? 'audio' : 'video');
+      const track = fakeTrack(carriesAudio(kind) ? 'audio' : 'video');
       this.pulls.set(pull.mid, pull);
       this.tracks.set(pull.mid, track);
       opened.push(pull);
@@ -230,6 +230,26 @@ class FakeDirect implements DirectLinkLike {
   close(): void {
     this.closed = true;
   }
+}
+
+function handedCall(peerSession: FakePeer | null) {
+  let events: HandoverEvents | null = null;
+  const call: HandedOverCall = {
+    callId: 'one-to-one',
+    kind: 'video',
+    peerId: 'bob',
+    media: null,
+    screen: null,
+    peerSession,
+    remoteStream: null,
+    remoteScreen: null,
+    remoteScreenInfo: null,
+    listen: (next) => {
+      events = next;
+    },
+    release: vi.fn(),
+  };
+  return { ...call, events: () => events };
 }
 
 function unusedApi(): SfuApi {
@@ -343,8 +363,8 @@ async function onSfu(state: GroupCallServerState = sfu3, overrides: Partial<Grou
   return context;
 }
 
-async function onDirect(): Promise<Context> {
-  const context = await begin();
+async function onDirect(overrides: Partial<GroupMediaEngineDeps> = {}): Promise<Context> {
+  const context = await begin(overrides);
   context.engine.applyState(direct2);
   await flush();
   context.direct().connect();
@@ -421,7 +441,7 @@ describe('group media engine direct screen', () => {
 describe('group media engine topology', () => {
   it('goes 2 to 3 with make-before-break, keeping the screen share and dropping movie mode', async () => {
     const { engine, sfu, direct, crypto, emitted } = await onDirect();
-    expect(await engine.setScreen(true)).toBe(true);
+    expect(await engine.setScreen(true)).toBe('sharing');
     expect(await engine.setMovieMode(true)).toBe(true);
     const peer = direct().peer;
 
@@ -682,12 +702,12 @@ describe('group media engine sfu', () => {
 
   it('refuses a second screen share and a share the server reports busy', async () => {
     const busy = await onSfu(stateOf('sfu', 3, {}, { bob: { screen: true } }));
-    expect(await busy.engine.setScreen(true)).toBe(false);
+    expect(await busy.engine.setScreen(true)).toBe('busy');
     expect(busy.deps.acquireScreen).not.toHaveBeenCalled();
 
     const refused = await onSfu();
     refused.sfu().rejected.add('screen');
-    expect(await refused.engine.setScreen(true)).toBe(false);
+    expect(await refused.engine.setScreen(true)).toBe('busy');
     expect(refused.engine.getSnapshot().screenSharing).toBe(false);
     expect(refused.deps.stopMedia).toHaveBeenCalled();
   });
@@ -939,16 +959,7 @@ describe('group media engine media', () => {
     const remote = stream(fakeTrack('audio'), fakeTrack('video'));
     const peerSession = new FakePeer(peerOptions());
     const release = vi.fn();
-    const handover: HandedOverCall = {
-      callId: 'one-to-one',
-      kind: 'video',
-      peerId: 'bob',
-      media: { stream: handedStream, cameraFailed: false },
-      screen: null,
-      peerSession,
-      remoteStream: remote,
-      release,
-    };
+    const handover: HandedOverCall = { ...handedCall(peerSession), media: { stream: handedStream, cameraFailed: false }, remoteStream: remote, release };
     const { engine, deps, sfu, crypto } = await begin({}, handover);
 
     expect(deps.acquireMedia).not.toHaveBeenCalled();
@@ -1181,9 +1192,164 @@ describe('group media engine direct relay', () => {
 
 });
 
+describe('group media engine handover bridge', () => {
+  async function bridged() {
+    const handedPeer = new FakePeer(peerOptions());
+    const handed = { ...handedCall(handedPeer), media: { stream: stream(fakeTrack('audio'), fakeTrack('video')), cameraFailed: false }, remoteStream: stream(fakeTrack('audio')) };
+    const context = await begin({}, handed);
+    await flush();
+    return { ...context, handed, handedPeer };
+  }
+
+  it('opens a fresh direct link at once, sends local changes through the handed session and releases it once the link connects', async () => {
+    const { engine, directs, direct, handed, handedPeer } = await bridged();
+    expect(directs).toHaveLength(1);
+    expect(direct().started).toBe(true);
+    engine.applyState(direct2);
+    await flush();
+    expect(engine.getSnapshot().route).toBe('direct');
+
+    expect(await engine.setCamera(false)).toBe(true);
+    expect(handedPeer.videoTrack).toBeNull();
+    expect(handed.release).not.toHaveBeenCalled();
+
+    direct().connect();
+    await flush();
+
+    expect(handed.release).toHaveBeenCalledTimes(1);
+    expect(direct().peer.videoTrack).toBeNull();
+    expect(direct().peer.muted).toBe(false);
+    expect(directs).toHaveLength(1);
+    expect(engine.getSnapshot().route).toBe('direct');
+  });
+
+  it('delivers the peer signals to the fresh link', async () => {
+    const { engine, direct } = await bridged();
+    engine.receiveSignal('bob', 'hello-1');
+    expect(direct().received).toEqual(['hello-1']);
+  });
+
+  it('carries the remote share across the bridge and learns when the handed session dies', async () => {
+    const handedPeer = new FakePeer(peerOptions());
+    const remoteScreen = stream(fakeTrack('video'), fakeTrack('audio'));
+    const handed = { ...handedCall(handedPeer), remoteScreen, remoteScreenInfo: { surface: 'browser' as const, label: 'Docs', audio: true, movie: false, paused: true } };
+    const { engine, direct } = await begin({}, handed);
+    await flush();
+    engine.applyState(stateOf('direct', 2, {}, { bob: { screen: true } }));
+    await flush();
+    const bob = () => engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')!;
+
+    expect(bob()).toMatchObject({ screen: remoteScreen, screenPaused: true, screenSurface: 'browser', screenLabel: 'Docs' });
+    expect(bob().screenAudio?.getAudioTracks()).toEqual(remoteScreen.getAudioTracks());
+
+    handed.events()!.onControl({ t: 'screen', on: true, surface: 'window' });
+    expect(bob()).toMatchObject({ screenPaused: false, screenSurface: 'window' });
+
+    handed.events()!.onFatal('gone');
+    await flush();
+    expect(handed.release).toHaveBeenCalledTimes(1);
+    expect(bob().screen).toBeNull();
+
+    direct().connect();
+    await flush();
+    expect(engine.getSnapshot().route).toBe('direct');
+  });
+
+  it('retries the fresh link while the handed session still carries the call', async () => {
+    const { engine, directs, direct, handed } = await bridged();
+    engine.applyState(direct2);
+    direct().fail();
+    await flush();
+
+    expect(handed.release).not.toHaveBeenCalled();
+    expect(engine.getSnapshot().route).toBe('direct');
+    await vi.advanceTimersByTimeAsync(PULL_RETRY_MS[0]!);
+    expect(directs).toHaveLength(2);
+    expect(directs[0]!.closed).toBe(true);
+
+    directs[1]!.connect();
+    await flush();
+    expect(handed.release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('group media engine screen parity', () => {
+  it('sends the screen audio and its share info on the direct link like a 1:1 call', async () => {
+    const video = fakeTrack('video');
+    const audio = fakeTrack('audio');
+    const { engine, direct } = await onDirect({ acquireScreen: () => Promise.resolve(stream(video, audio)) });
+
+    expect(await engine.setScreen(true)).toBe('sharing');
+    expect(direct().peer.screenTracks).toEqual([{ video, audio }]);
+    expect(direct().peer.screenInfos.at(-1)).toEqual({ surface: 'unknown', label: null, audio: true, movie: false, paused: false });
+
+    video.setMuted(true);
+    expect(engine.getSnapshot().screenPaused).toBe(true);
+    expect(direct().peer.screenInfos.at(-1)).toMatchObject({ paused: true });
+  });
+
+  it('exposes the remote share state of the direct link only while that participant shares', async () => {
+    const { engine, direct } = await onDirect();
+    const bob = () => engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')!;
+    direct().options.onControl({ t: 'screen', on: true, surface: 'monitor', paused: true, movie: true });
+    expect(bob()).toMatchObject({ screenPaused: false, screenMovie: false, screenSurface: null });
+
+    engine.applyState(stateOf('direct', 2, {}, { bob: { screen: true } }));
+    expect(bob()).toMatchObject({ screenPaused: true, screenSurface: 'monitor', screenMovie: true, screenLabel: null });
+
+    direct().options.onControl({ t: 'screen', on: false });
+    expect(bob()).toMatchObject({ screenPaused: false, screenSurface: null });
+  });
+
+  it('publishes the screen audio on the sfu and keeps sharing video when the server refuses it', async () => {
+    const sharedScreen = () => Promise.resolve<MediaStream | null>(stream(fakeTrack('video'), fakeTrack('audio')));
+    const accepted = await onSfu(sfu3, { acquireScreen: sharedScreen });
+    expect(await accepted.engine.setScreen(true)).toBe('sharing');
+    expect(accepted.sfu().published).toEqual(['audio', 'camera', 'screen', 'screenAudio']);
+
+    const refused = await onSfu(sfu3, { acquireScreen: sharedScreen });
+    refused.sfu().rejected.add('screenAudio');
+    expect(await refused.engine.setScreen(true)).toBe('sharing');
+    expect(refused.engine.getSnapshot().screenSharing).toBe(true);
+    expect(refused.sfu().published).toEqual(['audio', 'camera', 'screen']);
+
+    const publish = vi.spyOn(refused.sfu(), 'publish');
+    await refused.engine.setCamera(false);
+    await refused.engine.setCamera(true);
+    expect(publish.mock.calls.map(([kind]) => kind)).toEqual(['camera']);
+  });
+
+  it('pulls and exposes the screen audio of the sharer', async () => {
+    const sharing = stateOf('sfu', 3, {}, { carol: { screen: true } });
+    sharing.participants = sharing.participants.map((participant) => (participant.userId === 'carol' ? { ...participant, sources: { screen: 's1', screenAudio: 'sa1' } } : participant));
+    const { engine, sfu } = await onSfu(sharing);
+
+    expect(sfu().pullCalls[0]).toContainEqual({ userId: 'carol', kind: 'screenAudio', source: 'sa1' });
+    expect(engine.getSnapshot().remotes.find((remote) => remote.userId === 'carol')?.screenAudio?.getAudioTracks()).toHaveLength(1);
+    expect(engine.getSnapshot().remotes.find((remote) => remote.userId === 'bob')?.screenAudio).toBeNull();
+  });
+
+  it('switches the shared source in place and keeps the share when the picker is cancelled', async () => {
+    const first = stream(fakeTrack('video'));
+    const nextVideo = fakeTrack('video');
+    const nextAudio = fakeTrack('audio');
+    const acquireScreen = vi.fn<GroupMediaEngineDeps['acquireScreen']>().mockResolvedValueOnce(first).mockResolvedValueOnce(stream(nextVideo, nextAudio)).mockResolvedValueOnce(null);
+    const { engine, direct, deps } = await onDirect({ acquireScreen });
+    await engine.setScreen(true);
+
+    expect(await engine.changeScreenSource()).toBe('sharing');
+    expect(direct().peer.screenTracks.at(-1)).toEqual({ video: nextVideo, audio: nextAudio });
+    expect(deps.stopMedia).toHaveBeenCalledWith(first);
+    expect(engine.getSnapshot().screenStream?.getVideoTracks()).toEqual([nextVideo]);
+
+    expect(await engine.changeScreenSource()).toBe('cancelled');
+    expect(engine.getSnapshot().screenSharing).toBe(true);
+  });
+});
+
 describe('group media engine stop', () => {
   function handoverWith(release: () => void): HandedOverCall {
-    return { callId: 'one-to-one', kind: 'voice', peerId: 'bob', media: null, screen: null, peerSession: null, remoteStream: null, release };
+    return { ...handedCall(null), kind: 'voice', release };
   }
 
   it('releases the hand-over when stopped before the frame crypto is ready', async () => {

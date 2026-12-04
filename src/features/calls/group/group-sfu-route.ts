@@ -1,4 +1,5 @@
-import type { SfuTrackKind } from '../api/sfu-api';
+import { ApiError } from '@lib/api/api-error';
+import { SFU_TRACK_KINDS, type SfuTrackKind } from '../api/sfu-api';
 import type { SpeakingMeters } from './group-media-meters';
 import { PULL_RETRY_MS, pullRetryDelay } from './pull-planner';
 import { createSerialQueue } from './serial-queue';
@@ -30,16 +31,17 @@ export interface SfuRouteHooks {
   onStale: (mid: string) => void;
 }
 
-export interface SfuStreams {
-  audio: MediaStream | null;
-  camera: MediaStream | null;
-  screen: MediaStream | null;
-}
+export type SfuStreams = Record<SfuTrackKind, MediaStream | null>;
 
 interface SfuRemote {
   userId: string;
   kind: SfuTrackKind;
   stream: MediaStream;
+}
+
+interface Refusal {
+  track: MediaStreamTrack;
+  code: string | null;
 }
 
 export interface SfuRemoteTrackRef {
@@ -50,7 +52,7 @@ export interface SfuRemoteTrackRef {
 export const SFU_SLOW_RESTART_MS = 15_000;
 export const SFU_RESTART_WATCHDOG_MS = 30_000;
 
-const PUBLISH_ORDER: readonly SfuTrackKind[] = ['audio', 'camera', 'screen'];
+const OPTIONAL_KINDS: ReadonlySet<SfuTrackKind> = new Set(['screenAudio']);
 
 export class SfuRoute {
   readonly session: SfuSessionLike;
@@ -58,6 +60,7 @@ export class SfuRoute {
   opened = false;
   private readonly hooks: SfuRouteHooks;
   private readonly sent = new Map<SfuTrackKind, MediaStreamTrack>();
+  private readonly refused = new Map<SfuTrackKind, Refusal>();
   private readonly remotes = new Map<string, SfuRemote>();
   private readonly queue = createSerialQueue();
   private encodingKey: string | null = null;
@@ -86,7 +89,7 @@ export class SfuRoute {
 
   sync(): Promise<void> {
     return this.queue(async () => {
-      for (const kind of PUBLISH_ORDER) {
+      for (const kind of SFU_TRACK_KINDS) {
         if (!this.closed) {
           await this.syncKind(kind);
         }
@@ -96,6 +99,11 @@ export class SfuRoute {
 
   sends(kind: SfuTrackKind, track: MediaStreamTrack): boolean {
     return this.sent.get(kind) === track;
+  }
+
+  refusal(kind: SfuTrackKind, track: MediaStreamTrack): string | null {
+    const refused = this.refused.get(kind);
+    return refused?.track === track ? (refused.code ?? 'groupCall.sfuFailed') : null;
   }
 
   applyEncodings(): void {
@@ -143,7 +151,7 @@ export class SfuRoute {
 
   streams(userId: string): SfuStreams {
     const streamOf = (kind: SfuTrackKind) => [...this.remotes.values()].find((remote) => remote.userId === userId && remote.kind === kind)?.stream ?? null;
-    return { audio: streamOf('audio'), camera: streamOf('camera'), screen: streamOf('screen') };
+    return { audio: streamOf('audio'), camera: streamOf('camera'), screen: streamOf('screen'), screenAudio: streamOf('screenAudio') };
   }
 
   close(): void {
@@ -177,7 +185,7 @@ export class SfuRoute {
   private async syncKind(kind: SfuTrackKind): Promise<void> {
     const track = this.hooks.localTrack(kind);
     const sent = this.sent.get(kind) ?? null;
-    if (track === sent) {
+    if (track === sent || (track && OPTIONAL_KINDS.has(kind) && this.refusal(kind, track) !== null)) {
       return;
     }
     try {
@@ -189,12 +197,18 @@ export class SfuRoute {
         this.sent.set(kind, track);
       } else if (await this.session.publish(kind, track, kind === 'camera' ? this.currentEncodings() : undefined)) {
         this.sent.set(kind, track);
+        this.refused.delete(kind);
       } else if (kind === 'audio') {
         throw new Error('The SFU refused the microphone.');
+      } else {
+        this.refused.set(kind, { track, code: null });
       }
     } catch (error) {
       if (kind === 'audio') {
         throw error;
+      }
+      if (track && !sent) {
+        this.refused.set(kind, { track, code: error instanceof ApiError ? (error.code ?? null) : null });
       }
     }
   }
@@ -211,6 +225,7 @@ export class SfuRoute {
       return;
     }
     this.attempt = 0;
+    this.refused.clear();
     if (this.status !== 'connected') {
       this.status = 'connecting';
     }

@@ -94,6 +94,21 @@ describe('planPulls', () => {
     expect(planPulls(eightWithCameras()).add.length).toBeLessThanOrEqual(16);
   });
 
+  it('pulls the screen audio of the owner only when the server lists that source', () => {
+    const sharing = { ...bob({ screen: true }), sources: { screen: 's1', screenAudio: 'sa1' } };
+    expect(planPulls(inputs({ participants: [me, sharing], screenOwner: 'bob' })).add).toEqual([
+      { userId: 'bob', kind: 'audio' },
+      { userId: 'bob', kind: 'screen', source: 's1' },
+      { userId: 'bob', kind: 'screenAudio', source: 'sa1' },
+    ]);
+    expect(planPulls(inputs({ participants: [me, { ...bob({ screen: true }), sources: { screen: 's1' } }], screenOwner: 'bob' })).add).not.toContainEqual(expect.objectContaining({ kind: 'screenAudio' }));
+  });
+
+  it('closes the screen audio when the owner stops sharing', () => {
+    const plan = planPulls(inputs({ open: [pull('bob', 'audio', 'm1'), pull('bob', 'screenAudio', 'm2', null, 'sa1')] }));
+    expect(plan).toEqual({ add: [], close: ['m2'], layers: [] });
+  });
+
   it('never pulls its own screen', () => {
     expect(planPulls(inputs({ screenOwner: 'me' })).add).toEqual([{ userId: 'bob', kind: 'audio' }]);
   });

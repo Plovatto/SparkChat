@@ -16,8 +16,8 @@ import { HEARTBEAT_INTERVAL_MS, type CallSocket, type HandedOverCall, type Notif
 import { onPageResume } from '../lib/page-resume';
 import type { TabOwnership } from '../lib/tab-ownership';
 import { cancelInterval, cancelTimeout } from '../lib/timers';
-import { readGroupCallState, readGroupKeyPayload, sanitizeGroupEndReason, sanitizeGroupLeftReason, type GroupParticipant } from './group-call-state';
-import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './group-media-engine';
+import { readGroupCallState, readGroupKeyPayload, sanitizeGroupEndReason, sanitizeGroupLeftReason, type GroupCallServerState, type GroupParticipant } from './group-call-state';
+import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot, ScreenShareResult } from './group-media-engine';
 import type { GroupSupport } from './group-support';
 
 const GROUP_ICE_SERVERS_TIMEOUT_MS = 8_000;
@@ -40,6 +40,7 @@ export type GroupCallNotice =
   | 'connection-lost'
   | 'transferred'
   | 'untrusted-participant'
+  | 'screen-busy'
   | 'server-error';
 
 export interface GroupIncomingCall {
@@ -122,6 +123,7 @@ interface Session {
   handedOver: boolean;
   announced: boolean;
   confirmed: boolean;
+  reportOnState: boolean;
   reportedMedia: string;
   heartbeat: ReturnType<typeof setInterval> | null;
   ice: PendingIce | null;
@@ -147,6 +149,7 @@ const IDLE_MEDIA: GroupMediaSnapshot = {
   muted: false,
   cameraOn: false,
   screenSharing: false,
+  screenPaused: false,
   movieMode: false,
   route: null,
   remotes: [],
@@ -201,6 +204,8 @@ export class GroupCallController {
   private readonly endedRings = new Set<string>();
   private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingActions = new Map<string, { type: NotificationCallAction['type']; timer: ReturnType<typeof setTimeout> }>();
+  private readonly resumeAttempts = new Set<string>();
+  private pendingResume: GroupCallServerState | null = null;
   private snapshot: GroupCallSnapshot;
   private session: Session | null = null;
   private preparing = false;
@@ -274,24 +279,28 @@ export class GroupCallController {
     this.reportMediaChange(session);
   }
 
-  setCamera(on: boolean): Promise<void> {
-    return this.changeMedia((engine) => engine.setCamera(on));
+  async setCamera(on: boolean): Promise<void> {
+    await this.changeMedia((engine) => engine.setCamera(on));
   }
 
-  setScreen(on: boolean): Promise<void> {
-    return this.changeMedia((engine) => engine.setScreen(on));
+  async setScreen(on: boolean): Promise<ScreenShareResult | null> {
+    return this.screenOutcome(await this.changeMedia((engine) => engine.setScreen(on)));
   }
 
-  setMovieMode(on: boolean): Promise<void> {
-    return this.changeMedia((engine) => engine.setMovieMode(on));
+  async changeScreenSource(): Promise<ScreenShareResult | null> {
+    return this.screenOutcome(await this.changeMedia((engine) => engine.changeScreenSource()));
   }
 
-  switchMicrophone(): Promise<void> {
-    return this.changeMedia((engine) => engine.switchMicrophone());
+  async setMovieMode(on: boolean): Promise<void> {
+    await this.changeMedia((engine) => engine.setMovieMode(on));
   }
 
-  switchCamera(): Promise<void> {
-    return this.changeMedia((engine) => engine.switchCamera());
+  async switchMicrophone(): Promise<void> {
+    await this.changeMedia((engine) => engine.switchMicrophone());
+  }
+
+  async switchCamera(): Promise<void> {
+    await this.changeMedia((engine) => engine.switchCamera());
   }
 
   handleNotificationAction(action: NotificationCallAction): void {
@@ -389,7 +398,7 @@ export class GroupCallController {
   private bindSocket(): void {
     const { socket } = this.deps;
     const handlers: Array<[string, (...args: never[]) => void]> = [
-      ['call:config', (payload: { groups?: unknown }) => this.update({ groupsEnabled: payload.groups === true })],
+      ['call:config', (payload: { groups?: unknown }) => this.onConfig(payload)],
       ['group-call:incoming', (payload: GroupCallIncomingPayload) => this.onIncoming(payload)],
       ['group-call:availability', (payload: { available?: unknown }) => this.update({ available: payload.available !== false })],
       ['group-call:candidates-result', (payload: { callId: string; userIds: unknown }) => this.onCandidates(payload)],
@@ -486,6 +495,7 @@ export class GroupCallController {
       handedOver: entry.handover !== null,
       announced: false,
       confirmed: false,
+      reportOnState: false,
       reportedMedia: '',
       heartbeat: null,
       ice: null,
@@ -581,7 +591,37 @@ export class GroupCallController {
 
   private onConnect(): void {
     this.deps.socket.emit('group-call:availability');
+    if (!this.session && !this.preparing && !this.disposed) {
+      this.deps.socket.emit('group-call:sync', { device: this.deps.tabDevice() });
+      return;
+    }
     this.resync();
+  }
+
+  private onConfig(payload: { groups?: unknown }): void {
+    this.update({ groupsEnabled: payload.groups === true });
+    const pending = this.pendingResume;
+    this.pendingResume = null;
+    if (pending && payload.groups === true) {
+      this.offerResume(pending);
+    }
+  }
+
+  private offerResume(state: GroupCallServerState | null): void {
+    const selfId = this.deps.getIdentity()?.userId;
+    if (!state?.resumable || !selfId || this.disposed || this.preparing || this.session || !state.participants.some(({ userId }) => userId === selfId)) {
+      return;
+    }
+    if (this.closedCallIds.has(state.callId) || this.resumeAttempts.has(state.callId) || this.deps.isOneToOneLive() || !this.deps.support().supported) {
+      return;
+    }
+    if (!this.snapshot.groupsEnabled) {
+      this.pendingResume = state;
+      return;
+    }
+    this.resumeAttempts.add(state.callId);
+    const { callId, origin, roomId, kind } = state;
+    void this.enter(() => Promise.resolve<Entry>({ callId, origin, roomId, kind, handover: null, announcement: { event: 'group-call:sync', payload: {} } }));
   }
 
   private onCandidates(payload: { callId: string; userIds: unknown }): void {
@@ -721,6 +761,10 @@ export class GroupCallController {
     if (state && !this.closedCallIds.has(state.callId)) {
       this.rememberKind(state.callId, state.kind);
     }
+    if (!this.session) {
+      this.offerResume(state);
+      return;
+    }
     const session = this.announcedSession();
     if (!session || (state && state.callId !== session.callId && this.closedCallIds.has(state.callId))) {
       return;
@@ -729,12 +773,13 @@ export class GroupCallController {
       this.finish(session, { endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
       return;
     }
-    const first = !session.confirmed;
+    const report = !session.confirmed || session.reportOnState;
     session.confirmed = true;
+    session.reportOnState = false;
     const { origin, roomId, kind, topology, degrade, participants } = state;
     this.update({ phase: 'active', origin, roomId, kind, topology, degrade, participants });
     session.engine.applyState(state);
-    if (first) {
+    if (report) {
       this.sendHeartbeat(session);
     }
   }
@@ -896,13 +941,21 @@ export class GroupCallController {
     }
   }
 
-  private async changeMedia(change: (engine: GroupMediaEngine) => Promise<unknown>): Promise<void> {
+  private async changeMedia<T>(change: (engine: GroupMediaEngine) => Promise<T>): Promise<T | null> {
     const session = this.session;
     if (!session) {
-      return;
+      return null;
     }
-    await change(session.engine);
+    const result = await change(session.engine);
     this.reportMediaChange(session);
+    return result;
+  }
+
+  private screenOutcome(result: ScreenShareResult | null): ScreenShareResult | null {
+    if (result === 'busy' && this.session) {
+      this.update({ notice: { kind: 'screen-busy' } });
+    }
+    return result;
   }
 
   private reportMediaChange(session: Session): void {
@@ -936,6 +989,7 @@ export class GroupCallController {
     if (!session) {
       return;
     }
+    session.reportOnState = true;
     this.deps.socket.emit('group-call:sync', { device: this.deps.tabDevice() });
     session.engine.resume('resync');
   }

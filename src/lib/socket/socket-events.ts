@@ -368,6 +368,7 @@ export interface GroupCallSfuSourcesWire {
   audio?: string;
   camera?: string;
   screen?: string;
+  screenAudio?: string;
 }
 
 export interface GroupCallParticipantWire {
