@@ -28,6 +28,7 @@ export const LOAD_COOL_RATIO = 0.05;
 export const LOAD_HOT_TICKS = 2;
 export const LOAD_RECOVER_MS = 20_000;
 export const MAX_LOAD_LEVEL: LoadLevel = 3;
+export const PLAYOUT_GLITCH_HOT_RATIO = 0.02;
 
 function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -44,6 +45,17 @@ function durationTotals(value: unknown): { cpu: number; total: number } | null {
   return { cpu: finite((value as Record<string, unknown>).cpu) ?? 0, total };
 }
 
+function playoutTotals(entry: Record<string, unknown>): { cpu: number; total: number } | null {
+  const synthesized = finite(entry.synthesizedSamplesDuration);
+  const total = finite(entry.totalSamplesDuration);
+  return synthesized === null || total === null ? null : { cpu: synthesized, total };
+}
+
+function shareSince(before: { cpu: number; total: number } | undefined, totals: { cpu: number; total: number }): number {
+  const elapsed = before ? totals.total - before.total : 0;
+  return before && elapsed > 0 ? Math.min(1, Math.max(0, (totals.cpu - before.cpu) / elapsed)) : 0;
+}
+
 export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | null): LoadReading {
   const durations: LoadStatsSample['durations'] = {};
   let cpuRatio = 0;
@@ -58,11 +70,15 @@ export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | nul
         return;
       }
       durations[key] = totals;
-      const before = previous?.durations[key];
-      const elapsed = before ? totals.total - before.total : 0;
-      if (before && elapsed > 0) {
-        cpuRatio = Math.max(cpuRatio, Math.min(1, Math.max(0, (totals.cpu - before.cpu) / elapsed)));
+      cpuRatio = Math.max(cpuRatio, shareSince(previous?.durations[key], totals));
+    } else if (entry.type === 'media-playout') {
+      const totals = playoutTotals(entry);
+      if (!totals) {
+        return;
       }
+      const key = `playout:${typeof entry.id === 'string' ? entry.id : ''}`;
+      durations[key] = totals;
+      cpuRatio = Math.max(cpuRatio, Math.min(1, (shareSince(previous?.durations[key], totals) * LOAD_HOT_RATIO) / PLAYOUT_GLITCH_HOT_RATIO));
     }
   });
   return { cpuRatio, sample: { durations } };

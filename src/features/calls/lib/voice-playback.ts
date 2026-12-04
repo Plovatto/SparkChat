@@ -1,8 +1,10 @@
-import { keepAudioContextRunning } from './audio-keepalive';
+import { keepAudioContextRunning, watchContextHealth } from './audio-keepalive';
 import { onPageResume } from './page-resume';
 
 export const CALL_VOLUME_MIN = 0;
 export const CALL_VOLUME_MAX = 2;
+export const PLAYBACK_STALL_MS = 1_000;
+export const PLAYBACK_RECOVER_MS = 2_000;
 
 export function clampCallVolume(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.min(CALL_VOLUME_MAX, Math.max(CALL_VOLUME_MIN, value)) : 1;
@@ -61,11 +63,13 @@ export interface KeepAliveLike {
 export interface PlaybackBoostDeps {
   createContext: () => PlaybackContextLike | null;
   createKeepAlive: () => KeepAliveLike | null;
+  watchHealth: (context: PlaybackContextLike, onChange: (healthy: boolean) => void) => () => void;
 }
 
 export interface PlaybackBoost {
   stream: MediaStream;
   setGain: (gain: number) => void;
+  onHealthChange: (listener: (healthy: boolean) => void) => () => void;
   stop: () => void;
 }
 
@@ -89,7 +93,11 @@ function browserKeepAlive(): KeepAliveLike | null {
   }
 }
 
-const defaultDeps: PlaybackBoostDeps = { createContext: browserContext, createKeepAlive: browserKeepAlive };
+const defaultDeps: PlaybackBoostDeps = {
+  createContext: browserContext,
+  createKeepAlive: browserKeepAlive,
+  watchHealth: (context, onChange) => watchContextHealth(context, { stallMs: PLAYBACK_STALL_MS, recoverMs: PLAYBACK_RECOVER_MS, onChange }),
+};
 
 export function createPlaybackBoost(stream: MediaStream, gainValue: number, deps: Partial<PlaybackBoostDeps> = {}): PlaybackBoost | null {
   const resolved = { ...defaultDeps, ...deps };
@@ -132,6 +140,15 @@ export function createPlaybackBoost(stream: MediaStream, gainValue: number, deps
       }
     });
     let stopped = false;
+    const listeners = new Set<(healthy: boolean) => void>();
+    const stopWatching = resolved.watchHealth(context, (healthy) => {
+      if (stopped) {
+        return;
+      }
+      for (const listener of listeners) {
+        listener(healthy);
+      }
+    });
     return {
       stream: destination.stream,
       setGain: (next) => {
@@ -145,11 +162,17 @@ export function createPlaybackBoost(stream: MediaStream, gainValue: number, deps
           gain.gain.value = target;
         }
       },
+      onHealthChange: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
       stop: () => {
         if (stopped) {
           return;
         }
         stopped = true;
+        stopWatching();
+        listeners.clear();
         releaseContext();
         stopResume();
         try {

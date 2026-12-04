@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { trackedContextCount } from './audio-keepalive';
 import {
   COMPRESSOR,
   HIGHPASS_HZ,
@@ -96,6 +97,15 @@ function fakeContext(state = 'running') {
 }
 
 const mic = { kind: 'audio', id: 'mic' } as unknown as MediaStreamTrack;
+
+function health() {
+  const watch: { onChange: (healthy: boolean) => void; stopped: number } = { onChange: () => undefined, stopped: 0 };
+  const watchHealth = (_context: VoiceContextLike, onChange: (healthy: boolean) => void) => {
+    watch.onChange = onChange;
+    return () => void (watch.stopped += 1);
+  };
+  return { watch, watchHealth };
+}
 const createStream = (tracks: MediaStreamTrack[]) => ({ tracks, getAudioTracks: () => tracks, getVideoTracks: () => [] }) as unknown as MediaStream;
 const tracksOf = (stream: MediaStream | undefined) => (stream as unknown as { tracks: unknown[] } | undefined)?.tracks;
 
@@ -227,6 +237,41 @@ describe('createVoiceLeveler', () => {
     expect(leveler.processed).toBe(false);
     expect(leveler.track).toBe(mic);
     expect(fake.calls.closed).toBe(1);
+  });
+
+  it('sends the raw microphone while the graph is stalled and the leveled voice once it recovers', () => {
+    const fake = fakeContext();
+    const { watch, watchHealth } = health();
+    const leveler = createVoiceLeveler(mic, 1, { createContext: () => fake.context, createStream, watchHealth });
+    const sent: MediaStreamTrack[] = [];
+    leveler.onTrackChange?.((track) => void sent.push(track));
+
+    watch.onChange(false);
+    watch.onChange(false);
+    expect(leveler.track).toBe(mic);
+    expect(tracksOf(leveler.sendStream(createStream([])))).toEqual([mic]);
+    const next = { kind: 'audio', id: 'next' } as unknown as MediaStreamTrack;
+    expect(leveler.setInput(next)).toBe(next);
+
+    watch.onChange(true);
+    expect(leveler.track).toBe(fake.output);
+    expect(sent).toEqual([mic, fake.output]);
+  });
+
+  it('keeps the context running and stops watching it on close', () => {
+    const fake = fakeContext();
+    const { watch, watchHealth } = health();
+    const before = trackedContextCount();
+    const leveler = createVoiceLeveler(mic, 1, { createContext: () => fake.context, createStream, watchHealth });
+    const sent: MediaStreamTrack[] = [];
+    leveler.onTrackChange?.((track) => void sent.push(track));
+    expect(trackedContextCount()).toBe(before + 1);
+
+    leveler.close();
+    watch.onChange(false);
+    expect(trackedContextCount()).toBe(before);
+    expect(watch.stopped).toBe(1);
+    expect(sent).toEqual([]);
   });
 
   it('falls back when the graph cannot be built', () => {
@@ -501,6 +546,46 @@ describe('ML noise suppression in the leveler', () => {
     leveler.setInput(ignoring as unknown as MediaStreamTrack);
     await flush();
     expect(fake.find('source2').targets.at(-1)?.name).toBe('denoise');
+  });
+
+  it('hands the noise suppression to the browser while the graph is stalled and takes it back on recovery', async () => {
+    const fake = fakeContext();
+    const first = denoiseNode();
+    const second = denoiseNode();
+    const nodes = [first, second];
+    const raw = micTrack('raw');
+    const { watch, watchHealth } = health();
+    createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => Promise.resolve(() => nodes.shift() as never), watchHealth });
+    await flush();
+
+    watch.onChange(false);
+    await flush();
+    expect(first.posted).toEqual([{ type: 'stop' }]);
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: true });
+
+    watch.onChange(true);
+    await flush();
+    expect(second.targets).toEqual(['highpass']);
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: false });
+  });
+
+  it('stays on the browser suppression after recovering while the machine is still strained', async () => {
+    const fake = fakeContext();
+    const node = denoiseNode();
+    const raw = micTrack('raw');
+    const { watch, watchHealth } = health();
+    const leveler = createVoiceLeveler(raw as unknown as MediaStreamTrack, 1, { createContext: () => fake.context, createStream, denoise: () => true, prepareDenoiser: () => Promise.resolve(() => node as never), watchHealth });
+    await flush();
+
+    watch.onChange(false);
+    leveler.setLight(true);
+    leveler.setLight(false);
+    leveler.setLight(true);
+    await flush();
+    watch.onChange(true);
+    await flush();
+    expect(fake.find('source0').targets.at(-1)?.name).toBe('highpass');
+    expect(raw.applied.at(-1)).toEqual({ echoCancellation: true, noiseSuppression: true });
   });
 
   it('ignores the strain switch without WebAudio', () => {

@@ -4,10 +4,12 @@ import {
   FREEZE_AFTER_MS,
   LOAD_CALM,
   LoadAdapter,
+  LOAD_HOT_RATIO,
   LOAD_RECOVER_MS,
   nextFreeze,
   nextLoad,
   nextStrain,
+  PLAYOUT_GLITCH_HOT_RATIO,
   readLoad,
   readShareFrames,
   shareLoadCap,
@@ -25,6 +27,10 @@ function report(entries: Array<Record<string, unknown>>): RTCStatsReport {
 
 function outbound(mid: string, cpu: number, total: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { id: `out-${mid}`, type: 'outbound-rtp', kind: 'video', mid, qualityLimitationDurations: { cpu, bandwidth: 0, other: 0, none: total - cpu }, ...extra };
+}
+
+function playout(synthesized: number, total: number): Record<string, unknown> {
+  return { id: 'playout', type: 'media-playout', kind: 'audio', synthesizedSamplesDuration: synthesized, totalSamplesDuration: total };
 }
 
 describe('readLoad', () => {
@@ -48,6 +54,21 @@ describe('readLoad', () => {
   it('falls back to the current limitation reason when durations are missing', () => {
     const entry = { id: 'o', type: 'outbound-rtp', kind: 'video', mid: '1', qualityLimitationReason: 'cpu' };
     expect(readLoad(report([entry]), null).cpuRatio).toBe(1);
+  });
+
+  it('treats audio playout glitches as load on calls without video', () => {
+    const first = readLoad(report([playout(0, 10)]), null);
+    expect(first.cpuRatio).toBe(0);
+    const hot = readLoad(report([playout(2 * PLAYOUT_GLITCH_HOT_RATIO, 12)]), first.sample);
+    expect(hot.cpuRatio).toBeCloseTo(LOAD_HOT_RATIO);
+    const worse = readLoad(report([playout(1, 14)]), hot.sample);
+    expect(worse.cpuRatio).toBe(1);
+    expect(readLoad(report([playout(1, 16)]), worse.sample).cpuRatio).toBe(0);
+  });
+
+  it('ignores playout stats without durations', () => {
+    const first = readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), null);
+    expect(readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), first.sample).cpuRatio).toBe(0);
   });
 });
 
@@ -288,6 +309,16 @@ describe('LoadAdapter', () => {
     const fifth = adapter.observe(tick(8, 18, 30, 300), context, 8_000);
     expect(fifth.level).toBe(2);
     expect(adapter.observe(tick(10, 20, 40, 350), context, 10_000).light).toBe(true);
+  });
+
+  it('lightens voice processing on an audio-only call whose playout keeps glitching', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null };
+    let light = false;
+    for (let index = 0; index < 6; index += 1) {
+      light = adapter.observe(report([playout(index * 0.2, 10 + index * 2)]), context, index * 2_000).light;
+    }
+    expect(light).toBe(true);
   });
 
   it('ignores the encoder cpu limitation while the page is hidden', () => {
