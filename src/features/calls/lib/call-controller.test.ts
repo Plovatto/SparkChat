@@ -2644,6 +2644,19 @@ describe('live device switching', () => {
     expect(call.media.tracks).toContain(call.camera);
   });
 
+  it('keeps a live camera that stays muted while screen capture starts when no second camera can be opened', async () => {
+    const call = await cameraCall({ cameras: [null, null] });
+
+    call.camera.muted = true;
+    call.camera.fire('mute');
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(call.log).toEqual(['acquire camera']);
+    expect(call.camera.readyState).toBe('live');
+    expect(call.media.tracks).toContain(call.camera);
+    expect(call.w.a.controller.getSnapshot()).toMatchObject({ cameraOn: true, cameraFailed: false });
+  });
+
   it('drops a device change camera when the camera was toggled while it was opening', async () => {
     const call = await cameraCall();
     let release: (track: MediaStreamTrack | null) => void = () => undefined;

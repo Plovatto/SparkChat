@@ -371,7 +371,10 @@ class GroupMediaRunner implements GroupMediaEngine {
       if (!call || !stream || !previous) {
         return;
       }
-      const track = await this.media.acquireCamera();
+      let track = await this.media.acquireCamera();
+      if (!track && previous.readyState === 'ended' && this.call === call) {
+        track = await this.media.acquireCamera();
+      }
       if (this.call !== call || this.media.stream !== stream || this.media.track('camera') !== previous) {
         track?.stop();
         return;
@@ -784,6 +787,7 @@ class GroupMediaRunner implements GroupMediaEngine {
           ...events,
         }),
       onStatus: (route) => this.directStatus(call, route),
+      onCaps: (route) => this.directCaps(call, route),
       onChange: () => this.changed(),
     };
   }
@@ -834,6 +838,13 @@ class GroupMediaRunner implements GroupMediaEngine {
     this.changed();
   }
 
+  private directCaps(call: ActiveCall, route: DirectRoute): void {
+    const session = route.status === 'connected' ? route.linkSession() : null;
+    if (this.call === call && call.direct === route && session?.canShareScreen() && this.media.screen) {
+      void this.sendScreen(session);
+    }
+  }
+
   private syncDirect(session: PeerSessionLike): void {
     session.setMuted(this.media.muted);
     const audio = this.media.track('audio');
@@ -844,10 +855,13 @@ class GroupMediaRunner implements GroupMediaEngine {
     ]).catch(() => undefined);
   }
 
-  private sendScreen(session: PeerSessionLike): Promise<boolean> {
+  private async sendScreen(session: PeerSessionLike): Promise<boolean> {
     const info = this.media.screenInfo();
-    this.sentScreenInfo = JSON.stringify(info);
-    return session.setScreenTracks(this.media.track('screen'), this.media.track('screenAudio'), info).catch(() => false);
+    const sent = await session.setScreenTracks(this.media.track('screen'), this.media.track('screenAudio'), info).catch(() => false);
+    if (sent) {
+      this.sentScreenInfo = JSON.stringify(info);
+    }
+    return sent;
   }
 
   private pushScreenInfo(): void {
@@ -856,8 +870,9 @@ class GroupMediaRunner implements GroupMediaEngine {
     if (!info || key === this.sentScreenInfo) {
       return;
     }
-    this.sentScreenInfo = key;
-    connectedSession(this.call?.direct ?? null)?.updateScreenInfo(info);
+    if (connectedSession(this.call?.direct ?? null)?.updateScreenInfo(info)) {
+      this.sentScreenInfo = key;
+    }
   }
 
   private closeDirect(call: ActiveCall): void {

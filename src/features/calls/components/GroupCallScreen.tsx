@@ -7,11 +7,12 @@ import { translate } from '@lib/i18n/app-i18n';
 import { useCall } from '../call-context';
 import { useGroupCall, type GroupCallSnapshot, type GroupParticipant } from '../group';
 import { supportsOutputSelection } from '../lib/audio-output';
-import { useDuckLevel } from '../lib/call-settings';
+import { useDuckLevel, useShareMonitorVolume } from '../lib/call-settings';
 import { supportsScreenShare } from '../lib/media-devices';
 import { isMounted, type PresenceStage } from '../lib/presence';
 import { speakingClass } from '../lib/self-speaking';
 import { mirrorSelfView } from '../lib/self-view';
+import { shareAudioTrack, shareMonitorSupport } from '../lib/share-monitor';
 import { describeShareSurface } from '../lib/share-surface';
 import { describeSurface } from '../lib/stage-layout';
 import { CallNote } from './CallNote';
@@ -81,6 +82,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
   const topRef = useRef<HTMLElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const [duckLevel, setDuckLevel] = useDuckLevel();
+  const [shareMonitorVolume, setShareMonitorVolume] = useShareMonitorVolume();
   const { minimized } = group;
   const dismissRef = useRef(group.dismiss);
   dismissRef.current = group.dismiss;
@@ -104,6 +106,9 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
   const grid = useGroupGrid(gridRef, tileCount, GRID_GAP, !ended && stageStream === null);
   const anyoneSpeaking = (media.selfSpeaking && !media.muted) || media.remotes.some((remote) => remote.speaking);
   const shareVolume = useDuckedVolume(sharerMovie, anyoneSpeaking, call.streamVolume, duckLevel);
+  const monitorSupport = localSharing ? shareMonitorSupport(media.screenStream) : 'none';
+  const monitorTrack = monitorSupport === 'local' ? shareAudioTrack(media.screenStream) : null;
+  const monitorVolume = useDuckedVolume(media.movieMode && monitorTrack !== null, anyoneSpeaking, shareMonitorVolume, duckLevel);
   const cameraTrack = media.cameraOn ? (media.localStream?.getVideoTracks()[0] ?? null) : null;
   const torch = useTorch(cameraTrack);
   const [muteRipple, armMuteRipple] = useToggleRipple(media.muted);
@@ -149,6 +154,11 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
                 hasAudio: (media.screenStream?.getAudioTracks().length ?? 0) > 0,
                 previewHidden: call.sharePreviewHidden,
                 onPreviewHidden: call.setSharePreviewHidden,
+                monitor: monitorSupport,
+                monitorVolume: shareMonitorVolume,
+                onMonitorVolume: setShareMonitorVolume,
+                duckLevel,
+                onDuckLevel: setDuckLevel,
                 onChangeSource: group.changeScreenSource,
               }
             : null,
@@ -256,7 +266,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
                 );
               })}
             </div>
-            <GroupCallAudio remotes={media.remotes} shareAudio={shareAudio} shareVolume={shareVolume} />
+            <GroupCallAudio remotes={media.remotes} shareAudio={shareAudio} shareVolume={shareVolume} monitorTrack={monitorTrack} monitorVolume={monitorVolume} />
           </>
         )}
       </main>

@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type * as E2ee from '@lib/e2ee';
 import type * as ReactI18next from 'react-i18next';
+import type * as ShareMonitor from '../lib/share-monitor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
-import { fakeStream } from '../../../test/fake-media';
+import { FakeMediaStream, fakeStream } from '../../../test/fake-media';
 import { CallContext, type CallApi } from '../call-context';
 import { GroupCallContext, type GroupParticipant, type GroupRemoteMedia } from '../group';
 import { NO_SHARE } from '../group/group-media-engine';
@@ -21,6 +22,16 @@ vi.mock('@lib/i18n/app-i18n', () => ({
 vi.mock('@lib/e2ee', async (importOriginal) => ({
   ...(await importOriginal<typeof E2ee>()),
   getCurrentIdentity: () => ({ userId: 'me' }),
+}));
+
+const startShareMonitor = vi.fn();
+
+vi.mock('../lib/share-monitor', async (importOriginal) => ({
+  ...(await importOriginal<typeof ShareMonitor>()),
+  startShareMonitor: (...args: unknown[]) => {
+    startShareMonitor(...args);
+    return { stop: vi.fn(), setVolume: vi.fn() };
+  },
 }));
 
 vi.mock('@features/profile-photos/components/Avatar', () => ({
@@ -71,6 +82,7 @@ function renderScreen(patch: GroupApiPatch = {}) {
 }
 
 beforeEach(() => {
+  vi.stubGlobal('MediaStream', FakeMediaStream);
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -90,7 +102,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function localShare(withAudio: boolean) {
+  const video = Object.assign(mediaTrack('video').track, { getSettings: () => ({ displaySurface: 'browser' }), label: 'Tab' });
+  const sound = Object.assign(mediaTrack('audio').track, { getSettings: () => ({ suppressLocalAudioPlayback: true }) });
+  return { sound, stream: fakeStream(...(withAudio ? [video, sound] : [video])) };
+}
+
 describe('GroupCallScreen', () => {
+  beforeEach(() => {
+    startShareMonitor.mockClear();
+  });
+
   it('shows the connection quality, the route and the unstable and media server notes', () => {
     renderScreen({ snapshot: { topology: 'sfu' }, media: { quality: 2, unstable: true, failure: 'sfu-failed' } });
     expect(screen.getByRole('img', { name: 'calls.quality' })).toBeTruthy();
@@ -164,5 +186,22 @@ describe('GroupCallScreen', () => {
     const sharer = remote('ana', { screen: fakeStream(screenVideo.track), screenMovie: true });
     renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [sharer] } });
     expect(screen.getByRole('dialog').getAttribute('data-cinema')).toBe('true');
+  });
+
+  it('lets the sharer hear their own tab audio through the local monitor', () => {
+    const { sound, stream } = localShare(true);
+    const { view } = renderScreen({ media: { screenSharing: true, screenStream: stream } });
+    expect(view.container.querySelector('audio[data-call-audio="monitor"]')).not.toBeNull();
+    expect(startShareMonitor).toHaveBeenCalledTimes(1);
+    expect(startShareMonitor.mock.calls[0]?.[1]).toBe(sound);
+  });
+
+  it('does not start the monitor when the shared surface has no audio or nobody is sharing', () => {
+    const silent = localShare(false);
+    const { view } = renderScreen({ media: { screenSharing: true, screenStream: silent.stream } });
+    expect(startShareMonitor).not.toHaveBeenCalled();
+    view.unmount();
+    renderScreen({ media: { screenSharing: false, screenStream: null } });
+    expect(startShareMonitor).not.toHaveBeenCalled();
   });
 });

@@ -96,6 +96,7 @@ export interface GroupCallControllerDeps {
   handOver: (fromCallId: string) => HandedOverCall | null;
   createEngine: (io: GroupEngineIo) => GroupMediaEngine;
   onPageResume?: (handler: () => void) => () => void;
+  isSocketReady?: () => boolean;
   acquireWakeLock: () => void;
   releaseWakeLock: () => void;
   now: () => number;
@@ -124,6 +125,7 @@ interface Session {
   announced: boolean;
   confirmed: boolean;
   reportOnState: boolean;
+  busyCheck: 'idle' | 'probing' | 'done';
   reportedMedia: string;
   heartbeat: ReturnType<typeof setInterval> | null;
   ice: PendingIce | null;
@@ -216,6 +218,9 @@ export class GroupCallController {
     this.snapshot = idleSnapshot(false, deps.support().supported);
     this.bindSocket();
     this.bindPage();
+    if (deps.socket.connected !== false && deps.isSocketReady?.() === true) {
+      this.onConnect();
+    }
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -496,6 +501,7 @@ export class GroupCallController {
       announced: false,
       confirmed: false,
       reportOnState: false,
+      busyCheck: 'idle',
       reportedMedia: '',
       heartbeat: null,
       ice: null,
@@ -592,10 +598,22 @@ export class GroupCallController {
   private onConnect(): void {
     this.deps.socket.emit('group-call:availability');
     if (!this.session && !this.preparing && !this.disposed) {
-      this.deps.socket.emit('group-call:sync', { device: this.deps.tabDevice() });
+      void this.requestResume();
       return;
     }
     this.resync();
+  }
+
+  private async requestResume(): Promise<void> {
+    const hostable = this.mayHostCall() && !(await this.deps.tabs.isCallHeldByOtherTab().catch(() => true));
+    if (this.session || this.preparing || this.disposed) {
+      return;
+    }
+    this.deps.socket.emit('group-call:sync', hostable ? { device: this.deps.tabDevice() } : {});
+  }
+
+  private mayHostCall(): boolean {
+    return this.deps.support().supported && !this.deps.isOneToOneLive();
   }
 
   private onConfig(payload: { groups?: unknown }): void {
@@ -612,7 +630,8 @@ export class GroupCallController {
     if (!state?.resumable || !selfId || this.disposed || this.preparing || this.session || !state.participants.some(({ userId }) => userId === selfId)) {
       return;
     }
-    if (this.closedCallIds.has(state.callId) || this.resumeAttempts.has(state.callId) || this.deps.isOneToOneLive() || !this.deps.support().supported) {
+    if (this.closedCallIds.has(state.callId) || this.resumeAttempts.has(state.callId) || !this.mayHostCall()) {
+      this.deps.socket.emit('group-call:leave', { callId: state.callId });
       return;
     }
     if (!this.snapshot.groupsEnabled) {
@@ -766,6 +785,10 @@ export class GroupCallController {
       return;
     }
     const session = this.announcedSession();
+    if (session?.busyCheck === 'probing' && !session.confirmed) {
+      this.settleBusyCheck(session, state);
+      return;
+    }
     if (!session || (state && state.callId !== session.callId && this.closedCallIds.has(state.callId))) {
       return;
     }
@@ -922,12 +945,34 @@ export class GroupCallController {
       void this.join(ongoing);
       return;
     }
+    if (code === 'call.alreadyInCall' && (event === 'group-call:start' || event === 'group-call:join')) {
+      this.checkBusy(session);
+      return;
+    }
     const refusal = JOIN_REFUSALS.get(code);
     if (refusal) {
       this.finish(session, { endReason: null, notice: { kind: refusal } });
     } else if (event === 'group-call:start' || event === 'group-call:join') {
       this.finish(session, { endReason: null, notice: { kind: 'server-error', code } });
     }
+  }
+
+  private checkBusy(session: Session): void {
+    if (session.busyCheck !== 'idle') {
+      this.finish(session, { endReason: null, notice: { kind: 'busy' } });
+      return;
+    }
+    session.busyCheck = 'probing';
+    this.deps.socket.emit('group-call:sync', {});
+  }
+
+  private settleBusyCheck(session: Session, state: GroupCallServerState | null): void {
+    if (state?.callId !== session.callId) {
+      this.finish(session, { endReason: null, notice: { kind: 'busy' } });
+      return;
+    }
+    session.busyCheck = 'done';
+    this.deps.socket.emit('group-call:join', { callId: session.callId, device: this.deps.tabDevice() });
   }
 
   private onEngineChange(session: Session): void {

@@ -33,6 +33,7 @@ import {
   type CallState,
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
+import { bufferHandoverEvents } from './handover-buffer';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
 import { nextInstability, nextRelay, nextStall, NO_STALL, readQuality, RELAY_UNKNOWN, selectedPairReceipt, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample, type StallState } from './call-stats';
 import type { LocalMedia } from './media-devices';
@@ -1014,9 +1015,12 @@ export class CallController {
     session.shareAudio = null;
     session.peerSession = null;
     let released = false;
+    const early = bufferHandoverEvents();
+    session.handover = early.events;
     const listen = (events: HandoverEvents) => {
       if (!released) {
         session.handover = events;
+        early.replay(events);
       }
     };
     const release = () => {
@@ -1370,7 +1374,7 @@ export class CallController {
     });
   }
 
-  private async swapCamera(): Promise<void> {
+  private async swapCamera(recovering = false): Promise<void> {
     const session = this.session;
     const peer = session?.peerSession;
     if (!session?.media || !peer || !this.isConnected() || !this.snapshot.cameraOn) {
@@ -1380,6 +1384,9 @@ export class CallController {
     const stream = session.media.stream;
     const previous = stream.getVideoTracks();
     let track = await this.deps.acquireCamera().catch(() => null);
+    if (!track && recovering && previous.length > 0 && previous.every((old) => old.readyState === 'live')) {
+      return;
+    }
     if (!track && this.session === session) {
       for (const old of previous) {
         old.stop();
@@ -1458,7 +1465,7 @@ export class CallController {
     this.cameraMuteTimer = setTimeout(() => {
       this.cameraMuteTimer = null;
       if (track.muted && !this.pageHidden() && this.isLiveCamera(session, track)) {
-        void this.queueDeviceChange(() => (track.muted && this.isLiveCamera(session, track) ? this.swapCamera() : Promise.resolve()));
+        void this.queueDeviceChange(() => (track.muted && this.isLiveCamera(session, track) ? this.swapCamera(true) : Promise.resolve()));
       }
     }, CAMERA_MUTE_GRACE_MS);
   }

@@ -12,6 +12,7 @@ import type { DirectLinkOptions } from './direct-link';
 import type { FrameCrypto } from './frame-crypto';
 import type { FrameCryptoEvent } from './frame-transform';
 import type { GroupCallServerState } from './group-call-state';
+import { MAX_RELINK_ATTEMPTS } from './group-direct-route';
 import { createGroupMediaEngine, KEY_SYNC_INTERVAL_MS, type DirectLinkLike, type GroupMediaEngineDeps, type SfuSessionLike } from './group-media-engine';
 import { SFU_RESTART_WATCHDOG_MS, SFU_SLOW_RESTART_MS } from './group-sfu-route';
 import { STALE_PULL_MS } from './pull-health';
@@ -1100,6 +1101,25 @@ describe('group media engine media', () => {
     expect(engine.mediaState().camera).toBe(false);
     expect(sfu().unpublished).toEqual(['camera']);
   });
+
+  it('tries once more before turning off a camera that ended while the device was still being released', async () => {
+    const cam = fakeTrack('video');
+    const next = fakeTrack('video');
+    const cameras: Array<MediaStreamTrack | null> = [null, next];
+    const acquireCamera = vi.fn(() => Promise.resolve(cameras.shift() ?? null));
+    const { engine, sfu } = await onSfu(sfu3, {
+      acquireMedia: () => Promise.resolve({ stream: stream(fakeTrack('audio'), cam), cameraFailed: false }),
+      acquireCamera,
+    });
+
+    cam.end();
+    await flush();
+
+    expect(acquireCamera).toHaveBeenCalledTimes(2);
+    expect(engine.mediaState().camera).toBe(true);
+    expect(engine.getSnapshot().localStream?.getVideoTracks()).toEqual([next]);
+    expect(sfu().unpublished).toEqual([]);
+  });
 });
 
 describe('group media engine stats', () => {
@@ -1253,6 +1273,53 @@ describe('group media engine handover bridge', () => {
     direct().connect();
     await flush();
     expect(engine.getSnapshot().route).toBe('direct');
+  });
+
+  it('sends the screen again on the fresh link once it learns the peer can receive a screen', async () => {
+    const handedPeer = new FakePeer(peerOptions());
+    const video = fakeTrack('video');
+    const handed = { ...handedCall(handedPeer), media: { stream: stream(fakeTrack('audio'), fakeTrack('video')), cameraFailed: false } };
+    const { engine, direct } = await begin({ acquireScreen: () => Promise.resolve(stream(video)) }, handed);
+    await flush();
+    engine.applyState(direct2);
+    await flush();
+    expect(await engine.setScreen(true)).toBe('sharing');
+    expect(handedPeer.screenTracks.at(-1)).toEqual({ video, audio: null });
+
+    direct().peer.shareable = false;
+    direct().peer.screenResult = false;
+    direct().connect();
+    await flush();
+    expect(handed.release).toHaveBeenCalledTimes(1);
+    const refused = direct().peer.screenTracks.length;
+
+    direct().peer.shareable = true;
+    direct().peer.screenResult = true;
+    direct().options.onControl({ t: 'caps', screen: true });
+    await flush();
+
+    expect(direct().peer.screenTracks.length).toBe(refused + 1);
+    expect(direct().peer.screenTracks.at(-1)).toEqual({ video, audio: null });
+    expect(engine.getSnapshot().screenSharing).toBe(true);
+  });
+
+  it('gives the handed session up after five failed fresh links so the normal recovery takes over', async () => {
+    const { engine, directs, handed } = await bridged();
+    engine.applyState(direct2);
+    await flush();
+    for (let attempt = 0; attempt < MAX_RELINK_ATTEMPTS; attempt += 1) {
+      directs.at(-1)!.fail();
+      await flush();
+      await vi.advanceTimersByTimeAsync(PULL_RETRY_MS.at(-1)!);
+    }
+    expect(directs).toHaveLength(MAX_RELINK_ATTEMPTS + 1);
+    expect(handed.release).not.toHaveBeenCalled();
+
+    directs.at(-1)!.fail();
+    await flush();
+
+    expect(handed.release).toHaveBeenCalledTimes(1);
+    expect(directs.at(-1)!.closed).toBe(true);
   });
 
   it('retries the fresh link while the handed session still carries the call', async () => {

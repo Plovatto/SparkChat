@@ -22,6 +22,7 @@ export interface DirectRouteHooks {
   pair: (peerId: string) => Promise<DirectPairing | null>;
   createLink: (peerId: string, pairing: DirectPairing, events: DirectLinkEvents) => DirectLinkLike;
   onStatus: (route: DirectRoute) => void;
+  onCaps: (route: DirectRoute) => void;
   onChange: () => void;
 }
 
@@ -31,6 +32,7 @@ interface LinkMedia {
 }
 
 const MAX_PENDING_SIGNALS = 32;
+export const MAX_RELINK_ATTEMPTS = 5;
 
 function shareOf(message: ControlMessage): ScreenInfo | null | undefined {
   if (message.t !== 'screen') {
@@ -187,6 +189,10 @@ export class DirectRoute {
     if (this.relink !== null) {
       return;
     }
+    if (this.relinkAttempts >= MAX_RELINK_ATTEMPTS) {
+      this.abandonBridge();
+      return;
+    }
     this.relinkAttempts += 1;
     this.relink = setTimeout(() => {
       this.relink = null;
@@ -226,6 +232,14 @@ export class DirectRoute {
     this.setStatus(linked ? 'connecting' : 'failed');
   }
 
+  private abandonBridge(): void {
+    this.releaseBridge();
+    this.link?.close();
+    this.link = null;
+    this.linkMedia = { remote: null, screen: null };
+    this.setStatus('failed');
+  }
+
   private releaseBridge(): void {
     const bridge = this.bridge;
     this.bridge = null;
@@ -259,8 +273,15 @@ export class DirectRoute {
   }
 
   private control(message: ControlMessage): void {
+    if (this.closed) {
+      return;
+    }
+    if (message.t === 'caps') {
+      this.hooks.onCaps(this);
+      return;
+    }
     const share = shareOf(message);
-    if (share === undefined || this.closed) {
+    if (share === undefined) {
       return;
     }
     this.share = share;

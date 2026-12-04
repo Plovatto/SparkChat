@@ -54,19 +54,14 @@
 }
 
 .sc-group-grid {
+  --chip-zone: 46px;
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(var(--group-cols, 1), minmax(0, 1fr));
-  grid-auto-rows: minmax(0, 1fr);
-  gap: 10px;
-}
-
-.sc-group-grid:not([data-stage]) {
   display: flex;
   flex-wrap: wrap;
   align-content: center;
   justify-content: center;
+  gap: 10px;
 }
 
 .sc-group-grid > .sc-call-person {
@@ -81,14 +76,33 @@
   height: var(--tile-h);
 }
 
+.sc-group-grid .sc-call-person:not([data-video='true']) .sc-call-person__center {
+  padding: 8px 8px var(--chip-zone);
+}
+
 .sc-group-grid .sc-call-person .sc-call-avatar {
-  width: clamp(40px, 38cqh, 148px);
-  height: clamp(40px, 38cqh, 148px);
+  width: clamp(32px, min(38cqh, calc(100cqh - var(--chip-zone) - 8px)), 148px);
+  height: clamp(32px, min(38cqh, calc(100cqh - var(--chip-zone) - 8px)), 148px);
 }
 
 .sc-group-grid[data-stage] {
+  --chip-zone: 36px;
+  --stage-cols: var(--group-cols, 1);
   flex: 0 0 auto;
-  grid-auto-rows: 96px;
+  align-content: flex-start;
+}
+
+.sc-group-grid[data-stage] > .sc-call-person {
+  flex: 0 0 calc((100% - (var(--stage-cols) - 1) * 10px) / var(--stage-cols));
+  height: 96px;
+}
+
+.sc-group-grid[data-stage] .sc-call-name-chip {
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  padding: 3px 8px;
+  font-size: 0.75rem;
 }
 
 .sc-group-stage {
@@ -189,7 +203,7 @@
 
 @media (max-width: 599px) {
   .sc-group-grid[data-stage] {
-    grid-template-columns: repeat(min(var(--group-cols, 1), 2), minmax(0, 1fr));
+    --stage-cols: min(var(--group-cols, 1), 2);
   }
 }
 

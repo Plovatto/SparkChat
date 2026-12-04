@@ -1,27 +1,61 @@
-import { useEffect, useReducer, useRef, type CSSProperties } from 'react';
+import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { LuLoaderCircle, LuMicOff } from 'react-icons/lu';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { watchTrackMute } from '../lib/frozen-frame';
 import { useStreamOn } from './call-hooks';
 
+const MUTE_GRACE_MS = 1500;
+
+function liveVideoTracks(stream: MediaStream | null): MediaStreamTrack[] {
+  return stream?.getVideoTracks().filter((track) => track.readyState === 'live') ?? [];
+}
+
 function hasLiveVideo(stream: MediaStream | null): boolean {
-  return stream?.getVideoTracks().some((track) => track.readyState === 'live' && !track.muted) ?? false;
+  return liveVideoTracks(stream).some((track) => !track.muted);
+}
+
+function videoTrackKey(stream: MediaStream | null): string {
+  return stream ? stream.getVideoTracks().map((track) => track.id).join(',') : '';
 }
 
 function useLiveVideo(stream: MediaStream | null): boolean {
   const [, refresh] = useReducer((count: number) => count + 1, 0);
+  const [muteGrace, setMuteGrace] = useState(false);
+  const trackKey = videoTrackKey(stream);
   useEffect(() => {
+    setMuteGrace(false);
     if (!stream) {
       return;
     }
     const tracks = stream.getVideoTracks();
-    const stopMute = watchTrackMute(tracks, refresh, refresh);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const onMute = () => {
+      refresh();
+      if (timer === undefined) {
+        setMuteGrace(true);
+        timer = setTimeout(() => {
+          timer = undefined;
+          setMuteGrace(false);
+        }, MUTE_GRACE_MS);
+      }
+    };
+    const onUnmute = () => {
+      clear();
+      setMuteGrace(false);
+      refresh();
+    };
+    const stopMute = watchTrackMute(tracks, onMute, onUnmute);
     for (const track of tracks) {
       track.addEventListener('ended', refresh);
     }
     stream.addEventListener?.('addtrack', refresh);
     stream.addEventListener?.('removetrack', refresh);
     return () => {
+      clear();
       stopMute();
       for (const track of tracks) {
         track.removeEventListener('ended', refresh);
@@ -29,8 +63,8 @@ function useLiveVideo(stream: MediaStream | null): boolean {
       stream.removeEventListener?.('addtrack', refresh);
       stream.removeEventListener?.('removetrack', refresh);
     };
-  }, [stream]);
-  return hasLiveVideo(stream);
+  }, [stream, trackKey]);
+  return hasLiveVideo(stream) || (muteGrace && liveVideoTracks(stream).length > 0);
 }
 
 function TileVideo({ stream, mirrored }: { stream: MediaStream; mirrored: boolean }) {
