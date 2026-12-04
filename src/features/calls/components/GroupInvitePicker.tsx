@@ -1,89 +1,162 @@
-import { useEffect, useRef } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuUserPlus, LuX } from 'react-icons/lu';
+import { LuCheck, LuPhoneCall, LuRotateCcw, LuSearch, LuUserPlus, LuX } from 'react-icons/lu';
+import { Modal } from '@components/common/Modal';
 import { Avatar } from '@features/profile-photos/components/Avatar';
-import { translate } from '@lib/i18n/app-i18n';
 import { translateErrorPayload } from '@lib/api/api-error';
-import { trapTabFocus } from '@lib/dom/trap-tab-focus';
+import type { GroupCallInviteOutcomeWire } from '@lib/socket/socket-events';
 import { useCall } from '../call-context';
 import { useGroupCall } from '../group';
 import '../styles/group-call.css';
 
-const PENDING_OUTCOMES = new Set(['ringing', 'accepted']);
+const SEARCH_THRESHOLD = 6;
+const MAX_STAGGERED_ROWS = 8;
+const INVITE_LAYER = 10120;
+
+function staggerStyle(index: number): CSSProperties {
+  return { '--sc-invite-i': index } as CSSProperties;
+}
+
+function normalize(value: string): string {
+  return value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
+
+function InviteAction({ outcome, name, onInvite }: { outcome: GroupCallInviteOutcomeWire | undefined; name: string; onInvite: () => void }) {
+  const { t } = useTranslation();
+  if (outcome === 'accepted') {
+    return (
+      <span className="sc-group-invite__state" data-outcome="accepted">
+        <LuCheck size={14} strokeWidth={3} aria-hidden="true" />
+        {t('calls.group.invite.outcome.accepted')}
+      </span>
+    );
+  }
+  if (outcome === 'ringing') {
+    return (
+      <span className="sc-group-invite__state" data-outcome="ringing" role="status">
+        <LuPhoneCall size={14} aria-hidden="true" className="sc-group-invite__ring" />
+        {t('calls.group.invite.outcome.ringing')}
+      </span>
+    );
+  }
+  const retry = outcome === 'declined' || outcome === 'expired';
+  return (
+    <button type="button" className="sc-group-invite__send" data-retry={retry} onClick={onInvite} aria-label={t('calls.group.invite.send', { name })}>
+      {retry ? <LuRotateCcw size={14} aria-hidden="true" /> : <LuUserPlus size={14} aria-hidden="true" />}
+      <span>{t(retry ? 'calls.group.invite.retry' : 'calls.group.invite.action')}</span>
+    </button>
+  );
+}
 
 export function GroupInvitePicker() {
   const { t } = useTranslation();
   const group = useGroupCall();
   const call = useCall();
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState('');
   const { inviteOpen, closeInvite } = group;
-
-  useEffect(() => {
-    if (!inviteOpen) {
-      return;
-    }
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus({ preventScroll: true });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.preventDefault();
-        closeInvite();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      trigger?.focus({ preventScroll: true });
-    };
-  }, [inviteOpen, closeInvite]);
-
-  if (!inviteOpen) {
-    return null;
-  }
   const { candidates, invites, inviteError } = group.snapshot;
+
+  const people = useMemo(
+    () => (candidates?.userIds ?? []).map((userId) => ({ userId, display: call.peerDisplay(userId) })),
+    [candidates, call],
+  );
+  const needle = normalize(query.trim());
+  const visible = needle ? people.filter((person) => normalize(person.display?.name ?? '').includes(needle)) : people;
+
+  const close = () => {
+    setQuery('');
+    closeInvite();
+  };
+
+  const header = (
+    <div className="sc-group-invite__head">
+      <span className="sc-group-invite__icon" aria-hidden="true">
+        <LuUserPlus size={17} />
+      </span>
+      <div className="sc-group-invite__heading">
+        <h2 className="sc-group-invite__title">{t('calls.group.invite.title')}</h2>
+        <p className="sc-group-invite__subtitle">{t('calls.group.invite.subtitle')}</p>
+      </div>
+      <button type="button" onClick={close} title={t('common.close')} aria-label={t('common.close')} className="sc-icon-btn sc-icon-btn--header sc-group-invite__close">
+        <LuX size={17} />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="sc-group-invite-backdrop" onClick={closeInvite}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="sc-group-invite-title" className="sc-group-invite" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => trapTabFocus(event, dialogRef.current)}>
-        <div className="sc-group-invite__head">
-          <h2 id="sc-group-invite-title" className="sc-group-invite__title">
-            {t('calls.group.invite.title')}
-          </h2>
-          <button ref={closeRef} type="button" className="sc-group-toast__close" onClick={closeInvite} aria-label={t('calls.group.close')}>
-            <LuX size={18} aria-hidden="true" />
-          </button>
-        </div>
+    <Modal
+      isOpen={inviteOpen}
+      onClose={close}
+      header={header}
+      maxWidth="420px"
+      zIndex={INVITE_LAYER}
+      panelClassName="sc-group-invite-panel"
+      bodyStyle={{ padding: 0, scrollbarGutter: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}
+    >
+      <div className="sc-group-invite">
         {inviteError && (
           <p role="alert" className="sc-group-invite__error">
             {translateErrorPayload({ code: inviteError }, 'calls.group.invite.failed')}
           </p>
         )}
+
+        {people.length > SEARCH_THRESHOLD && (
+          <label className="sc-group-invite__search">
+            <LuSearch className="sc-group-invite__search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t('calls.group.invite.search')}
+              aria-label={t('calls.group.invite.search')}
+              className="sc-group-invite__search-input"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+        )}
+
         {candidates === null ? (
-          <p className="sc-group-invite__empty" role="status">
-            {t('calls.group.invite.loading')}
-          </p>
-        ) : candidates.userIds.length === 0 ? (
-          <p className="sc-group-invite__empty">{t('calls.group.invite.empty')}</p>
+          <ul className="sc-group-invite__list" role="status" aria-label={t('calls.group.invite.loading')}>
+            {[0, 1, 2].map((index) => (
+              <li key={`skeleton-${index}`} className="sc-group-invite__row sc-group-invite__row--skeleton" aria-hidden="true">
+                <span className="sc-group-invite__skeleton-avatar" />
+                <span className="sc-group-invite__skeleton-line" />
+              </li>
+            ))}
+          </ul>
+        ) : people.length === 0 ? (
+          <div className="sc-group-invite__empty">
+            <span className="sc-group-invite__empty-icon" aria-hidden="true">
+              <LuUserPlus size={22} />
+            </span>
+            <p>{t('calls.group.invite.empty')}</p>
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="sc-group-invite__empty">
+            <p>{t('sidebar.noResults')}</p>
+          </div>
         ) : (
           <ul className="sc-group-invite__list">
-            {candidates.userIds.map((userId) => {
-              const person = call.peerDisplay(userId);
-              const outcome = invites[userId];
-              const pending = outcome !== undefined && PENDING_OUTCOMES.has(outcome);
+            {visible.map(({ userId, display }, index) => {
+              const name = display?.name ?? '';
+              const outcome: GroupCallInviteOutcomeWire | undefined = invites[userId];
               return (
-                <li key={userId} className="sc-group-invite__row">
-                  <Avatar userId={userId} avatarIndex={person?.avatar} size={40} iconSize={20} style={{ width: undefined, height: undefined }} />
-                  <span className="sc-group-invite__name">{person?.name ?? ''}</span>
-                  {outcome && <span className="sc-group-invite__outcome">{translate(`calls.group.invite.outcome.${outcome}`)}</span>}
-                  <button type="button" className="sc-group-invite__send" onClick={() => group.invite(userId)} disabled={pending} aria-label={t('calls.group.invite.send', { name: person?.name ?? '' })}>
-                    <LuUserPlus size={16} aria-hidden="true" />
-                  </button>
+                <li key={userId} className="sc-group-invite__row sc-group-invite-enter" data-outcome={outcome} style={staggerStyle(Math.min(index, MAX_STAGGERED_ROWS))}>
+                  <Avatar userId={userId} avatarIndex={display?.avatar} tone="soft" size={40} iconSize={18} />
+                  <div className="sc-group-invite__text">
+                    <span className="sc-group-invite__name">{name}</span>
+                    {(outcome === 'declined' || outcome === 'expired') && (
+                      <span className="sc-group-invite__detail">{t(`calls.group.invite.outcome.${outcome}`)}</span>
+                    )}
+                  </div>
+                  <InviteAction outcome={outcome} name={name} onInvite={() => group.invite(userId)} />
                 </li>
               );
             })}
           </ul>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

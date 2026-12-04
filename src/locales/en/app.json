@@ -1003,6 +1003,10 @@
           "empty": "No one available to add",
           "failed": "Could not invite this person",
           "send": "Invite {{name}}",
+          "subtitle": "Bring someone else into this call",
+          "action": "Invite",
+          "retry": "Call again",
+          "search": "Search people",
           "outcome": {
             "ringing": "Ringing",
             "accepted": "Joined",

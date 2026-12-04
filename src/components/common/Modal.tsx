@@ -19,6 +19,7 @@ interface ModalProps {
   maxWidth?: string;
   bodyStyle?: CSSProperties;
   panelClassName?: string;
+  zIndex?: number;
 }
 
 interface ModalContent {
@@ -27,7 +28,7 @@ interface ModalContent {
   children: ReactNode;
 }
 
-export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName }: ModalProps) {
+export function Modal({ isOpen, title, header, onClose, showCloseButton = true, children, maxWidth = '500px', bodyStyle, panelClassName, zIndex = 10000 }: ModalProps) {
   const { t } = useTranslation();
   const { theme } = useTheme();
   const { isPresent, isExiting } = usePresence(isOpen, MOTION_DURATION_MS.normal);
@@ -61,7 +62,7 @@ export function Modal({ isOpen, title, header, onClose, showCloseButton = true, 
           background: theme.overlay,
           backdropFilter: 'blur(8px)',
           WebkitBackdropFilter: 'blur(8px)',
-          zIndex: 9999,
+          zIndex: zIndex - 1,
         }}
         {...backdropDismissProps}
       />
@@ -73,7 +74,7 @@ export function Modal({ isOpen, title, header, onClose, showCloseButton = true, 
           top: '50%',
           left: '50%',
           transform: 'translate(-50%, -50%)',
-          zIndex: 10000,
+          zIndex,
           width: 'calc(100% - 2 * var(--sc-modal-gutter, 5%))',
           maxWidth,
         }}
