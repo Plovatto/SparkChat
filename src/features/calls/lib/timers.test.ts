@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelInterval, cancelTimeout, sleep, takeTimed } from "./timers";
+import { cancelInterval, cancelTimeout, settleWithin, sleep, takeTimed } from "./timers";
 
 describe("call timers", () => {
   beforeEach(() => {
@@ -63,5 +63,15 @@ describe("call timers", () => {
     expect(takeTimed(entries, "a")).toBeUndefined();
     vi.advanceTimersByTime(200);
     expect(fired).not.toHaveBeenCalled();
+  });
+
+  it("settles with the promise when it is fast enough and rejects when it never settles", async () => {
+    await expect(settleWithin(Promise.resolve("ok"), 100)).resolves.toBe("ok");
+    await expect(settleWithin(Promise.reject(new Error("broken")), 100)).rejects.toThrow("broken");
+
+    const pending = settleWithin(new Promise<string>(() => undefined), 100);
+    const outcome = expect(pending).rejects.toThrow("Timed out.");
+    await vi.advanceTimersByTimeAsync(100);
+    await outcome;
   });
 });

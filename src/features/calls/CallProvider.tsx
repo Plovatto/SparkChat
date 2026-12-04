@@ -6,7 +6,7 @@ import { translate } from '@lib/i18n/app-i18n';
 import type { SessionAuth } from '@lib/api/session-auth';
 import { getCurrentIdentity } from '@lib/e2ee';
 import type { CallKind } from '@lib/e2ee/call-crypto';
-import { useSocket, type RoomSummary } from '@lib/socket';
+import { isSocketAuthenticated, useSocket, type RoomSummary } from '@lib/socket';
 import { useSpeaking } from './components/call-hooks';
 import { CallContext, LocalSpeakingContext, type CallApi, type PeerDisplay } from './call-context';
 import { CallAudio } from './components/CallAudio';
@@ -116,6 +116,7 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
       now: () => Date.now(),
       tabDevice: () => tabDeviceToken(),
       groupCapable: () => groupCallSupport().supported,
+      isSocketReady: () => isSocketAuthenticated(socket),
     });
     setController(instance);
     const groupTabs = createBrowserTabOwnership();

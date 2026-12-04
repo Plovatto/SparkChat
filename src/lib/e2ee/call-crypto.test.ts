@@ -3,6 +3,7 @@ import {
   CALL_TIMESTAMP_SKEW_MS,
   MAX_SIGNAL_WIRE_LENGTH,
   SignalChannel,
+  SignalTooLargeError,
   createAcceptEnvelope,
   createInviteEnvelope,
   createTransferAcceptEnvelope,
@@ -420,6 +421,7 @@ describe('session keys and signal channel', () => {
     const { callerChannel, calleeChannel } = await channels();
 
     await expect(callerChannel.seal('offer', { sdp: 'a'.repeat(MAX_SIGNAL_WIRE_LENGTH) })).rejects.toThrow('too large');
+    await expect(callerChannel.seal('offer', { sdp: 'a'.repeat(MAX_SIGNAL_WIRE_LENGTH) })).rejects.toBeInstanceOf(SignalTooLargeError);
     expect(await calleeChannel.open('x'.repeat(MAX_SIGNAL_WIRE_LENGTH + 1), 'alice')).toBeNull();
   });
 

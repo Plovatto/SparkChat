@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { RELAY_UNKNOWN, STABLE, STATS_INTERVAL_MS, nextInstability, nextRelay, qualityBars, qualityTone, readQuality, selectedPairRelayed, type InstabilityState } from './call-stats';
+import {
+  NO_STALL,
+  RELAY_UNKNOWN,
+  STABLE,
+  STALL_RETRY_TICKS,
+  STALL_ROUTE_TICKS,
+  STATS_INTERVAL_MS,
+  UNSTABLE_CALM_MS,
+  UNSTABLE_CALM_RESET_MS,
+  UNSTABLE_MAX_CALM_MS,
+  nextInstability,
+  nextRelay,
+  nextStall,
+  qualityBars,
+  qualityTone,
+  readQuality,
+  selectedPairRelayed,
+  type InstabilityState,
+  type PairReceipt,
+  type StallState,
+} from './call-stats';
 
 function report(entries: Array<Record<string, unknown>>): RTCStatsReport {
   return new Map(entries.map((entry, index) => [String(index), entry]));
@@ -191,9 +211,103 @@ describe('instability detector', () => {
     expect(run([0.05, 0.05, 0.05])).toEqual([false, false, false]);
   });
 
-  it('recovers only after 4 seconds of low loss', () => {
-    expect(run([0.1, 0.1, 0.01, 0.01, 0.1])).toEqual([false, true, true, false, false]);
-    expect(run([0.1, 0.1, 0.01, 0.2, 0.01])).toEqual([false, true, true, true, true]);
+  it('recovers only after 20 seconds of low loss', () => {
+    const calm = Array.from({ length: UNSTABLE_CALM_MS / STATS_INTERVAL_MS }, () => 0.01);
+    const recovered = run([0.1, 0.1, ...calm]);
+    expect(recovered.at(-2)).toBe(true);
+    expect(recovered.at(-1)).toBe(false);
+    expect(run([0.1, 0.1, 0.01, 0.01, 0.01])).toEqual([false, true, true, true, true]);
+    expect(run([0.1, 0.1, ...calm.slice(1), 0.2, 0.01]).every((unstable, index) => index === 0 || unstable)).toBe(true);
+  });
+
+  it('doubles the calm it needs after each quick re-entry, up to two minutes, and forgets it after a long calm', () => {
+    let state: InstabilityState = STABLE;
+    let now = 10_000;
+    const step = (loss: number) => {
+      now += STATS_INTERVAL_MS;
+      state = nextInstability(state, loss, now);
+      return state;
+    };
+    const flap = () => {
+      step(0.1);
+      step(0.1);
+      expect(state.unstable).toBe(true);
+      let ticks = 0;
+      while (state.unstable) {
+        step(0);
+        ticks += 1;
+      }
+      return ticks * STATS_INTERVAL_MS;
+    };
+
+    expect(flap()).toBe(UNSTABLE_CALM_MS);
+    expect(flap()).toBe(UNSTABLE_CALM_MS * 2);
+    expect(flap()).toBe(UNSTABLE_CALM_MS * 4);
+    expect(flap()).toBe(UNSTABLE_MAX_CALM_MS);
+    expect(flap()).toBe(UNSTABLE_MAX_CALM_MS);
+
+    for (let elapsed = 0; elapsed <= UNSTABLE_CALM_RESET_MS; elapsed += STATS_INTERVAL_MS) {
+      step(0);
+    }
+    expect(flap()).toBe(UNSTABLE_CALM_MS);
+  });
+});
+
+describe('media stall detector', () => {
+  const silentRoute = (): PairReceipt => ({ pairId: 'p', bytesReceived: 1_000 });
+
+  function run(samples: Array<number | null>, watching = true, route: (index: number) => PairReceipt | null = silentRoute) {
+    let state: StallState = NO_STALL;
+    return samples.map((packets, index) => {
+      const reading = nextStall(state, packets, route(index), watching);
+      state = reading.state;
+      return reading;
+    });
+  }
+
+  it('flags a stall after two ticks without new audio packets and asks for one recovery', () => {
+    const readings = run([100, 150, 150, 150, 150]);
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true, true]);
+    expect(readings.map((reading) => reading.recover)).toEqual([false, false, false, true, false]);
+  });
+
+  it('shows the stall but never asks for a recovery while the route itself keeps receiving', () => {
+    const readings = run([100, 150, 150, 150, 150], true, (index) => ({ pairId: 'p', bytesReceived: 1_000 + index * 200 }));
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true, true]);
+    expect(readings.some((reading) => reading.recover)).toBe(false);
+  });
+
+  it('asks for a recovery once the route goes silent too, and never right after the route changed', () => {
+    const bytes = [1_000, 1_100, 1_200, 1_300, 1_300, 1_300, 1_300, 1_300];
+    const moving = run([100, 150, 150, 150, 150, 150, 150, 150], true, (index) => ({ pairId: 'p', bytesReceived: bytes[index]! }));
+    expect(moving.map((reading) => reading.recover)).toEqual([false, false, false, false, false, false, true, false]);
+
+    const switched = run([100, 150, 150, 150], true, (index) => ({ pairId: index < 3 ? 'old' : 'new', bytesReceived: 1_000 }));
+    expect(switched.some((reading) => reading.recover)).toBe(false);
+    expect(run([100, 150, 150, 150], true, () => null).some((reading) => reading.recover)).toBe(false);
+  });
+
+  it('asks again only after a long quiet stretch and clears as soon as packets flow', () => {
+    const quiet = Array.from({ length: STALL_ROUTE_TICKS + STALL_RETRY_TICKS }, () => 100);
+    const readings = run([100, ...quiet, 120]);
+    expect(readings.filter((reading) => reading.recover)).toHaveLength(2);
+    expect(readings.at(-1)).toMatchObject({ stalled: false, recover: false });
+  });
+
+  it('never flags a stall before the first packets arrived, without inbound audio or while not watching', () => {
+    expect(run([0, 0, 0, 0]).some((reading) => reading.stalled)).toBe(false);
+    expect(run([null, null, null]).some((reading) => reading.stalled)).toBe(false);
+    expect(run([100, 100, 100, 100], false).some((reading) => reading.stalled)).toBe(false);
+  });
+
+  it('treats counters that went backwards as a fresh baseline', () => {
+    const readings = run([500, 10, 10, 10]);
+    expect(readings.map((reading) => reading.stalled)).toEqual([false, false, false, true]);
+  });
+
+  it('reads the inbound audio packets for the detector', () => {
+    expect(readQuality(report([{ type: 'inbound-rtp', kind: 'audio', packetsReceived: 40 }, { type: 'inbound-rtp', kind: 'audio', packetsReceived: 2 }, { type: 'inbound-rtp', kind: 'video', packetsReceived: 900 }]), null).audioPackets).toBe(42);
+    expect(readQuality(report([{ type: 'inbound-rtp', kind: 'video', packetsReceived: 900 }]), null).audioPackets).toBeNull();
   });
 });
 

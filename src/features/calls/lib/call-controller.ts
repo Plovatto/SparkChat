@@ -1,5 +1,6 @@
 import {
   SignalChannel,
+  SignalTooLargeError,
   createAcceptEnvelope,
   createInviteEnvelope,
   createTransferAcceptEnvelope,
@@ -33,16 +34,16 @@ import {
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
-import { nextInstability, nextRelay, readQuality, RELAY_UNKNOWN, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample } from './call-stats';
+import { nextInstability, nextRelay, nextStall, NO_STALL, readQuality, RELAY_UNKNOWN, selectedPairReceipt, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample, type StallState } from './call-stats';
 import type { LocalMedia } from './media-devices';
 import { readMediaState, type CallMediaState } from './media-state';
 import { onPageResume } from './page-resume';
-import type { ConnectionStatus, ControlMessage, DegradeStep, IceRefresh, RestartReason, ScreenInfo } from './peer-session';
+import { withoutCandidates, type ConnectionStatus, type ControlMessage, type DegradeStep, type IceRefresh, type RestartReason, type ScreenInfo } from './peer-session';
 import type { ShareAudio } from './share-audio';
 import { describeShareSurface, type ShareSurfaceKind } from './share-surface';
 import type { TabCallInfo, TabCallMessage, TabOwnership } from './tab-ownership';
 import type { VoiceLeveler } from './voice-leveler';
-import { cancelInterval, cancelTimeout, sleep, takeTimed } from './timers';
+import { cancelInterval, cancelTimeout, settleWithin, sleep, takeTimed } from './timers';
 
 export const HEARTBEAT_INTERVAL_MS = 10_000;
 export const OTHER_DEVICE_RECHECK_MS = 15_000;
@@ -59,6 +60,9 @@ const GLARE_WINDOW_MS = 15_000;
 export const FALLBACK_STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
 const MAX_KNOWN_CALL_IDS = 200;
 const CAMERA_MUTE_GRACE_MS = 2_500;
+export const SOCKET_PROBE_TIMEOUT_MS = 9_000;
+const STATS_TIMEOUT_MS = STATS_INTERVAL_MS * 2;
+const OFFLINE_DROPPED_SIGNALS: ReadonlySet<SignalType> = new Set(['candidate', 'end-of-candidates', 'offer']);
 const END_REASONS: ReadonlySet<string> = new Set(['completed', 'missed', 'declined', 'cancelled', 'busy', 'failed', 'connection-lost']);
 const PORT_53 = /:53(?:\?|$)/;
 
@@ -140,9 +144,11 @@ export interface PeerSessionLike {
   setMovieMode: (movie: boolean) => Promise<void>;
   setNetworkUnstable: (unstable: boolean) => Promise<void>;
   applyDegrade: (step: DegradeStep | null) => Promise<void>;
-  refreshBandwidth?: () => Promise<void>;
+  refreshBandwidth?: (report?: RTCStatsReport) => Promise<void>;
   setLoadLevel?: (level: LoadLevel) => Promise<void>;
   requestScreenKeyFrame?: () => boolean;
+  recoverStalled?: () => void;
+  resumeSignaling?: () => void;
   getStats: () => Promise<RTCStatsReport>;
   isIceHealthy: () => boolean;
   dropRelayCredentials: () => void;
@@ -154,6 +160,7 @@ export interface PeerSessionFactoryOptions {
   kind: CallKind;
   mobile: boolean;
   iceServers: RTCIceServer[];
+  iceExpiresAt?: number | null;
   degrade: DegradeStep | null;
   localStream: MediaStream | null;
   sendSignal: (type: SignalType, payload: Record<string, unknown>) => void;
@@ -173,6 +180,7 @@ export type ResolvedPeer = { peer: PinnedPeer } | { error: 'key-changed' | 'unve
 export interface CallSocket {
   connected?: boolean;
   connect?: () => unknown;
+  disconnect?: () => unknown;
   on: (event: string, handler: (...args: never[]) => void) => unknown;
   off: (event: string, handler: (...args: never[]) => void) => unknown;
   emit: (event: string, ...args: unknown[]) => unknown;
@@ -208,6 +216,7 @@ export interface CallControllerDeps {
   now: () => number;
   tabDevice?: () => string;
   groupCapable?: () => boolean;
+  isSocketReady?: () => boolean;
 }
 
 export interface HandedOverCall {
@@ -325,6 +334,11 @@ export function toIceServers(result: Pick<CallIceServersResult, 'iceServers'>): 
   return servers;
 }
 
+export function toIceExpiry(result: Pick<CallIceServersResult, 'expiresAt'>): number | null {
+  const at = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : Number.NaN;
+  return Number.isFinite(at) ? at : null;
+}
+
 function toDegrade(value: CallDegradeWire | null | undefined): DegradeStep | null {
   return value === 'video-360' || value === 'audio-only-relay' ? value : null;
 }
@@ -381,6 +395,8 @@ export class CallController {
   private preparing = false;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private socketProbe: ReturnType<typeof setTimeout> | null = null;
+  private socketEvents = 0;
   private pressure: PressureWatch | null = null;
   private voiceLight = false;
   private surfaceTimer: ReturnType<typeof setInterval> | null = null;
@@ -460,13 +476,23 @@ export class CallController {
         this.offlineSince = null;
         this.requestSync();
       }],
-      ['disconnect', () => this.noteOffline()],
-      ['user:resumed', () => this.requestSync()],
+      ['disconnect', () => {
+        this.clearSocketProbe();
+        this.noteOffline();
+      }],
+      ['user:resumed', () => {
+        this.requestSync();
+        this.resumeSignaling();
+      }],
       ['user:registered', () => this.requestSync()],
     ];
     for (const [event, handler] of handlers) {
-      socket.on(event, handler);
-      this.detach.push(() => socket.off(event, handler));
+      const tracked = (...args: never[]) => {
+        this.socketEvents += 1;
+        handler(...args);
+      };
+      socket.on(event, tracked);
+      this.detach.push(() => socket.off(event, tracked));
     }
     if (socket.connected) {
       this.requestSync();
@@ -1670,15 +1696,54 @@ export class CallController {
     session.sendChain = session.sendChain.then(async () => {
       try {
         const envelope = await channel.seal(type, payload);
-        if (this.session === session) {
+        if (this.session === session && !(OFFLINE_DROPPED_SIGNALS.has(type) && this.deps.socket.connected === false)) {
           this.deps.socket.emit('call:signal', { callId: session.callId, to: session.peerId, envelope });
         }
-      } catch {
-        if (this.session === session) {
-          this.machine.dispatch({ type: 'failure', callId: session.callId, detail: 'signal-failed' });
+      } catch (error) {
+        if (this.session !== session) {
+          return;
         }
+        if (error instanceof SignalTooLargeError && this.machine.getState().connectedAt !== null) {
+          this.retryStrippedOffer(session, type, payload);
+          return;
+        }
+        this.machine.dispatch({ type: 'failure', callId: session.callId, detail: 'signal-failed' });
       }
     });
+  }
+
+  private retryStrippedOffer(session: Session, type: SignalType, payload: Record<string, unknown>): void {
+    const description = payload.description as { sdp?: unknown } | undefined;
+    const sdp = typeof description?.sdp === 'string' ? description.sdp : null;
+    if (type === 'offer' && sdp !== null && withoutCandidates(sdp) !== sdp) {
+      session.peerSession?.resumeSignaling?.();
+    }
+  }
+
+  private resumeSignaling(): void {
+    if (isCallLive(this.machine.getState())) {
+      this.session?.peerSession?.resumeSignaling?.();
+    }
+  }
+
+  private probeSocket(): void {
+    const socket = this.deps.socket;
+    if (this.socketProbe !== null || socket.connected === false || this.deps.isSocketReady?.() === false || !socket.disconnect || !socket.connect) {
+      return;
+    }
+    const seen = this.socketEvents;
+    this.socketProbe = setTimeout(() => {
+      this.socketProbe = null;
+      if (this.socketEvents === seen && socket.connected !== false && this.session) {
+        socket.disconnect?.();
+        socket.connect?.();
+      }
+    }, SOCKET_PROBE_TIMEOUT_MS);
+    this.requestSync();
+  }
+
+  private clearSocketProbe(): void {
+    this.socketProbe = cancelTimeout(this.socketProbe);
   }
 
   private onIceResult(payload: CallIceServersResult): void {
@@ -2224,6 +2289,7 @@ export class CallController {
       kind: session.kind,
       mobile: this.deps.isMobile(),
       iceServers,
+      iceExpiresAt: result && servers.length > 0 ? toIceExpiry(result) : null,
       degrade,
       localStream: this.levelVoice(session.media?.stream ?? null),
       sendSignal: (type, payload) => this.sendSignal(session, type, payload),
@@ -2233,13 +2299,16 @@ export class CallController {
         }
         try {
           const refreshed = await this.requestIce(session);
-          return refreshed ? { iceServers: toIceServers(refreshed), degrade: toDegrade(refreshed.degrade) } : null;
+          return refreshed ? { iceServers: toIceServers(refreshed), degrade: toDegrade(refreshed.degrade), expiresAt: toIceExpiry(refreshed) } : null;
         } catch {
           return null;
         }
       },
       onConnection: (status) => {
         this.machine.dispatch({ type: 'media', callId: session.callId, status, at: this.deps.now() });
+        if (status === 'interrupted' && this.session === session) {
+          this.probeSocket();
+        }
         if (status === 'connected' && this.session === session && session.peerSession) {
           this.update({ canShareScreen: session.peerSession.canShareScreen() });
         }
@@ -2366,9 +2435,6 @@ export class CallController {
       ...(groups ? { groups } : {}),
       ...this.deviceField(),
     });
-    if (relayed === false) {
-      this.session?.peerSession?.dropRelayCredentials();
-    }
   }
 
   private reportableMedia(callId: string): CallMediaState | null {
@@ -2439,41 +2505,56 @@ export class CallController {
   private startStats(session: Session): void {
     this.stopStats();
     this.pressure = (this.deps.watchPressure ?? watchCpuPressure)();
+    let stall: StallState = NO_STALL;
+    let busy = false;
     this.statsTimer = setInterval(() => {
       const peer = session.peerSession;
-      if (!peer || this.session !== session || this.machine.getState().phase !== 'active') {
+      if (busy || !peer || this.session !== session || this.machine.getState().phase !== 'active') {
         return;
       }
-      void peer
-        .getStats()
+      busy = true;
+      void settleWithin(peer.getStats(), STATS_TIMEOUT_MS)
         .then((report) => {
-          const reading = readQuality(report, session.statsSample);
-          session.statsSample = reading.sample;
-          const wasRelayed = session.relay.relayed;
-          session.relay = nextRelay(session.relay, selectedPairRelayed(report));
-          if (session.relay.relayed !== null && session.relay.relayed !== wasRelayed && this.heartbeat !== null && this.session === session) {
-            this.sendHeartbeat(session.callId);
-          }
-          if (wasRelayed !== null && wasRelayed !== session.relay.relayed && session.screen && this.snapshot.movieMode) {
-            void peer.setMovieMode(true);
-          }
-          if (this.session !== session || this.machine.getState().phase !== 'active') {
-            return;
-          }
-          const wasUnstable = session.instability.unstable;
-          session.instability = nextInstability(session.instability, Math.max(reading.lossRatio, reading.outboundLoss), this.deps.now());
-          const unstable = session.instability.unstable;
-          if (this.snapshot.quality !== reading.bars || this.snapshot.unstable !== unstable || this.snapshot.relayed !== session.relay.relayed) {
-            this.update({ quality: reading.bars, unstable, relayed: session.relay.relayed });
-          }
-          if (unstable !== wasUnstable) {
-            void peer.setNetworkUnstable(unstable);
-          }
-          this.adaptToLoad(session, peer, report);
-          void peer.refreshBandwidth?.().catch(() => undefined);
+          busy = false;
+          stall = this.observeStats(session, peer, report, stall);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          busy = false;
+        });
     }, STATS_INTERVAL_MS);
+  }
+
+  private observeStats(session: Session, peer: PeerSessionLike, report: RTCStatsReport, stall: StallState): StallState {
+    const reading = readQuality(report, session.statsSample);
+    session.statsSample = reading.sample;
+    const wasRelayed = session.relay.relayed;
+    session.relay = nextRelay(session.relay, selectedPairRelayed(report));
+    if (session.relay.relayed !== null && session.relay.relayed !== wasRelayed && this.heartbeat !== null && this.session === session) {
+      this.sendHeartbeat(session.callId);
+    }
+    if (wasRelayed !== null && wasRelayed !== session.relay.relayed && session.screen && this.snapshot.movieMode) {
+      void peer.setMovieMode(true);
+    }
+    if (this.session !== session || this.machine.getState().phase !== 'active') {
+      return stall;
+    }
+    const watch = nextStall(stall, reading.audioPackets, selectedPairReceipt(report), peer.isIceHealthy());
+    const bars: QualityBars = watch.stalled ? 1 : reading.bars;
+    const wasUnstable = session.instability.unstable;
+    session.instability = nextInstability(session.instability, Math.max(reading.lossRatio, reading.outboundLoss), this.deps.now());
+    const unstable = session.instability.unstable;
+    if (this.snapshot.quality !== bars || this.snapshot.unstable !== unstable || this.snapshot.relayed !== session.relay.relayed) {
+      this.update({ quality: bars, unstable, relayed: session.relay.relayed });
+    }
+    if (unstable !== wasUnstable) {
+      void peer.setNetworkUnstable(unstable);
+    }
+    if (watch.recover) {
+      peer.recoverStalled?.();
+    }
+    this.adaptToLoad(session, peer, report);
+    void peer.refreshBandwidth?.(report).catch(() => undefined);
+    return watch.state;
   }
 
   private stopStats(): void {
@@ -2627,6 +2708,7 @@ export class CallController {
     this.clearCameraMuteTimer();
     this.stopHeartbeat();
     this.stopStats();
+    this.clearSocketProbe();
     this.deps.stopRingtone();
     this.deps.tabs.releaseRingtone();
     this.deps.releaseWakeLock();
@@ -2659,6 +2741,7 @@ export class CallController {
     this.machine.dispose();
     this.stopHeartbeat();
     this.stopStats();
+    this.clearSocketProbe();
     for (const undo of this.detach.splice(0)) {
       undo();
     }

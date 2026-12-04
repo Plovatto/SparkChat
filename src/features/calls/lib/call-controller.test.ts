@@ -15,6 +15,8 @@ import {
   type CallControllerDeps,
   HANGUP_RETRY_MS,
   OTHER_DEVICE_RECHECK_MS,
+  SOCKET_PROBE_TIMEOUT_MS,
+  toIceExpiry,
   type ResolvedPeer,
 } from './call-controller';
 import { onPageResume, type ResumeSource } from './page-resume';
@@ -140,6 +142,8 @@ async function world(overrides: { alice?: Partial<CallControllerDeps>; bob?: Par
       to.socket.receive('call:signal', { callId: payload.callId, from: fromId, envelope: payload.envelope });
     } else if (event === 'call:ice-servers') {
       from.socket.receive('call:ice-servers-result', { callId: payload.callId, ...SERVER_ICE });
+    } else if (event === 'call:sync') {
+      from.socket.receive('call:config', { enabled: true, relayAvailable: true });
     } else if (event === 'call:hangup' || event === 'call:decline') {
       const reason = event === 'call:decline' ? 'declined' : 'completed';
       const ended = { callId: payload.callId, reason, endedAt: 1 };
@@ -311,6 +315,8 @@ describe('full call between two controllers', () => {
 
   it('exchanges encrypted signals in both directions and rejects replays', async () => {
     const w = await world();
+    w.a.socket.connected = true;
+    w.b.socket.connected = true;
     await connectCall(w);
     const callerPeer = w.a.peers[0]!;
     const calleePeer = w.b.peers[0]!;
@@ -331,6 +337,7 @@ describe('full call between two controllers', () => {
 
   it('drops signals with the wrong sender, an unknown call id or garbage', async () => {
     const w = await world();
+    w.a.socket.connected = true;
     await connectCall(w);
     const calleePeer = w.b.peers[0]!;
     w.a.peers[0]!.options.sendSignal('candidate', { candidate: { candidate: 'x' } });
@@ -348,6 +355,7 @@ describe('full call between two controllers', () => {
 
   it('queues signals that arrive before the callee peer exists', async () => {
     const w = await world();
+    w.a.socket.connected = true;
     void w.a.controller.startCall({ roomId: 'room-1', peerId: 'bob', kind: 'voice' });
     await settle();
     w.b.socket.onEmit = (event, payload) => {
@@ -1408,7 +1416,7 @@ describe('screen share', () => {
 });
 
 describe('unstable connection', () => {
-  it('shows the notice and lowers the camera after 4 s above 5% loss, then restores', async () => {
+  it('shows the notice and lowers the camera after 4 s above 5% loss, then restores after 20 s of calm', async () => {
     const w = await world();
     await connectCall(w);
     const peer = w.a.peers[0]!;
@@ -1429,7 +1437,10 @@ describe('unstable connection', () => {
     expect(w.a.controller.getSnapshot().unstable).toBe(true);
     expect(peer.unstableCalls).toEqual([true]);
 
-    await tick(0);
+    for (let calm = 0; calm < 9; calm += 1) {
+      await tick(0);
+    }
+    expect(w.a.controller.getSnapshot().unstable).toBe(true);
     await tick(0);
     expect(w.a.controller.getSnapshot().unstable).toBe(false);
     expect(peer.unstableCalls).toEqual([true, false]);
@@ -1629,7 +1640,7 @@ describe('relay indicator', () => {
     expect(w.a.socket.sent('call:heartbeat').at(-1)).toMatchObject({ callId, relayed: true });
   });
 
-  it('lets the peer drop its relay credentials only after a stable direct reading on a healthy connection', async () => {
+  it('keeps the relay credentials of a direct call so a relay fallback never waits for new ones', async () => {
     const w = await world();
     w.a.socket.connected = true;
     await connectCall(w);
@@ -1652,12 +1663,13 @@ describe('relay indicator', () => {
     expect(w.a.socket.sent('call:heartbeat').at(-1)).toMatchObject({ callId, relayed: true });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(w.a.socket.sent('call:heartbeat').at(-1)).toMatchObject({ callId, relayed: false });
-    expect(peer.dropped).toBe(1);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect(peer.dropped).toBe(0);
 
     peer.iceHealthy = false;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(w.a.socket.sent('call:heartbeat').at(-1)).not.toHaveProperty('relayed');
-    expect(peer.dropped).toBe(1);
+    expect(peer.dropped).toBe(0);
   });
 
   it('forgets the route on every ICE restart so a stale direct reading never drops the credentials a relay fallback needs', async () => {
@@ -3016,6 +3028,8 @@ describe('call transfer between devices', () => {
       if (event === 'call:signal') relayed.push(payload.envelope as string);
       if (event === 'call:ice-servers') a2.socket.receive('call:ice-servers-result', { callId: payload.callId, ...SERVER_ICE });
     };
+    a2.socket.connected = true;
+    w.a.socket.connected = true;
     a2.peers[0]!.options.sendSignal('offer', { description: { type: 'offer', sdp: 'v=0' } });
     await settle();
     w.b.socket.receive('call:signal', { callId, from: 'alice', envelope: relayed[0] });
@@ -3749,5 +3763,216 @@ describe('group capability and hand-over', () => {
 
     expect(w.a.controller.handOverToGroup(callId)).toBeNull();
     expect(peer.closed).toBe(true);
+  });
+});
+
+describe('direct call resilience', () => {
+  const audio = (packets: number, routeBytes = 5_000) =>
+    new Map<string, Record<string, unknown>>([
+      ['in', { type: 'inbound-rtp', kind: 'audio', packetsReceived: packets, packetsLost: 0 }],
+      ['t', { type: 'transport', selectedCandidatePairId: 'pair' }],
+      ['pair', { id: 'pair', type: 'candidate-pair', bytesReceived: routeBytes }],
+    ]);
+
+  async function activeCall(connected = false) {
+    const w = await world();
+    w.a.socket.connected = connected;
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    return { w, peer };
+  }
+
+  it('shows one bar and asks the peer to recover once when audio stops arriving on a connected route', async () => {
+    const { w, peer } = await activeCall();
+    const quality = () => w.a.controller.getSnapshot().quality;
+    peer.statsReport = audio(100);
+    await vi.advanceTimersByTimeAsync(2_000);
+    peer.statsReport = audio(200);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quality()).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quality()).toBe(3);
+    expect(peer.stallRecoveries).toBe(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quality()).toBe(1);
+    expect(peer.stallRecoveries).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000 * 3);
+    expect(quality()).toBe(1);
+    expect(peer.stallRecoveries).toBe(1);
+
+    peer.statsReport = audio(300);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quality()).toBe(3);
+  });
+
+  it('shows the silence but never restarts ICE while the route itself keeps receiving, as when the peer stopped sending audio', async () => {
+    const { w, peer } = await activeCall();
+    let bytes = 5_000;
+    const tick = async (packets: number) => {
+      bytes += 300;
+      peer.statsReport = audio(packets, bytes);
+      await vi.advanceTimersByTimeAsync(2_000);
+    };
+    await tick(100);
+    await tick(200);
+    for (let quiet = 0; quiet < 8; quiet += 1) {
+      await tick(200);
+    }
+
+    expect(w.a.controller.getSnapshot().quality).toBe(1);
+    expect(peer.stallRecoveries).toBe(0);
+  });
+
+  it('never flags a stall before audio ever arrived or while ICE itself reports the route down', async () => {
+    const { w, peer } = await activeCall();
+    peer.statsReport = audio(0);
+    await vi.advanceTimersByTimeAsync(2_000 * 4);
+    expect(peer.stallRecoveries).toBe(0);
+
+    peer.statsReport = audio(50);
+    await vi.advanceTimersByTimeAsync(2_000);
+    peer.iceHealthy = false;
+    await vi.advanceTimersByTimeAsync(2_000 * 4);
+
+    expect(peer.stallRecoveries).toBe(0);
+    expect(w.a.controller.getSnapshot().quality).toBe(3);
+  });
+
+  it('skips a stats tick while the previous one is still running and reuses its report for the bandwidth check', async () => {
+    const { peer } = await activeCall();
+    const report = new Map() as unknown as RTCStatsReport;
+    let release: () => void = () => undefined;
+    let calls = 0;
+    peer.getStats = () => {
+      calls += 1;
+      return new Promise<RTCStatsReport>((resolve) => {
+        release = () => resolve(report);
+      });
+    };
+
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
+    expect(calls).toBe(1);
+    release();
+    await settle();
+    expect(peer.bandwidthReports).toEqual([report]);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toBe(2);
+  });
+
+  it('gives up on a stats read that never settles so the loop keeps running', async () => {
+    const { peer } = await activeCall();
+    let calls = 0;
+    peer.getStats = () => {
+      calls += 1;
+      return new Promise<RTCStatsReport>(() => undefined);
+    };
+
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000 * 2);
+
+    expect(calls).toBe(2);
+  });
+
+  it('drops trickled candidates and offers while the socket is down but keeps answers for the reconnect', async () => {
+    const { w, peer } = await activeCall(true);
+    w.a.socket.connected = false;
+
+    peer.options.sendSignal('candidate', { candidate: { candidate: 'x' } });
+    peer.options.sendSignal('end-of-candidates', {});
+    await settle();
+    expect(w.a.socket.sent('call:signal')).toHaveLength(0);
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+
+    peer.options.sendSignal('offer', { description: { type: 'offer', sdp: 'v=0' } });
+    peer.options.sendSignal('answer', { description: { type: 'answer', sdp: 'v=0' } });
+    await settle();
+    expect(w.a.socket.sent('call:signal')).toHaveLength(1);
+
+    w.a.socket.connected = true;
+    peer.options.sendSignal('candidate', { candidate: { candidate: 'y' } });
+    await settle();
+    expect(w.a.socket.sent('call:signal')).toHaveLength(2);
+  });
+
+  it('drops an oversized offer on a call that already connected and asks the peer session to resend it without candidates', async () => {
+    const { w, peer } = await activeCall();
+
+    peer.options.sendSignal('offer', { description: { type: 'offer', sdp: `v=0\r\n${'a=candidate:1 1 udp 1 10.0.0.1 5000 typ host\r\n'.repeat(400)}` } });
+    await settle();
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+    expect(peer.signalingResumes).toBe(1);
+
+    peer.options.sendSignal('offer', { description: { type: 'offer', sdp: 'a'.repeat(20000) } });
+    await settle();
+    expect(w.a.controller.getSnapshot().state.phase).toBe('active');
+    expect(peer.signalingResumes).toBe(1);
+  });
+
+  it('asks the peer session to resend its pending offer once the socket is authenticated again, whatever the ICE state', async () => {
+    const { w, peer } = await activeCall(true);
+
+    w.a.socket.receive('connect', undefined);
+    expect(peer.signalingResumes).toBe(0);
+    w.a.socket.receive('user:resumed', {});
+    expect(peer.signalingResumes).toBe(1);
+    expect(peer.restarts).toBe(0);
+  });
+
+  it('never probes the socket before it is authenticated, or when another server event arrived meanwhile', async () => {
+    let ready = false;
+    const w = await world({ alice: { isSocketReady: () => ready } });
+    w.a.socket.connected = true;
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    w.a.socket.onEmit = null;
+    const connects = w.a.socket.connects;
+
+    peer.options.onConnection('interrupted');
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS * 2);
+    expect(w.a.socket.connects).toBe(connects);
+
+    ready = true;
+    peer.options.onConnection('connected');
+    peer.options.onConnection('interrupted');
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS / 2);
+    w.a.socket.receive('call:ice-servers-result', { callId: 'other', ...SERVER_ICE });
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS);
+    expect(w.a.socket.connects).toBe(connects);
+  });
+
+  it('forces a socket reconnect when no server event arrives within 9 s after the media route drops', async () => {
+    const { w, peer } = await activeCall(true);
+    w.a.socket.onEmit = null;
+    const syncs = w.a.socket.sent('call:sync').length;
+    const connects = w.a.socket.connects;
+
+    peer.options.onConnection('interrupted');
+    expect(w.a.socket.sent('call:sync').length).toBeGreaterThan(syncs);
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS - 1);
+    expect(w.a.socket.connects).toBe(connects);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(w.a.socket.connects).toBe(connects + 1);
+  });
+
+  it('leaves the socket alone when the server answers the liveness check', async () => {
+    const { w, peer } = await activeCall(true);
+    const connects = w.a.socket.connects;
+
+    peer.options.onConnection('interrupted');
+    await vi.advanceTimersByTimeAsync(SOCKET_PROBE_TIMEOUT_MS * 2);
+
+    expect(w.a.socket.connects).toBe(connects);
+    expect(w.a.socket.connected).toBe(true);
+  });
+
+  it('reads the relay credential expiry from the server reply', () => {
+    expect(toIceExpiry({ expiresAt: '2030-01-01T00:00:00.000Z' })).toBe(Date.parse('2030-01-01T00:00:00.000Z'));
+    expect(toIceExpiry({ expiresAt: 'soon' })).toBeNull();
   });
 });

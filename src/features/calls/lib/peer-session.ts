@@ -8,16 +8,21 @@ export type DegradeStep = 'video-360' | 'audio-only-relay';
 
 export type ControlMessage = { t: 'hangup' } | { t: 'ping' } | { t: 'mute'; on: boolean } | { t: 'camera'; on: boolean } | ScreenControl | { t: 'caps'; screen: boolean } | { t: 'keyframe' };
 
-export type RestartReason = 'connect-timeout' | 'disconnected' | 'failed' | 'retry' | 'online' | 'resync' | 'probe';
+export type RestartReason = 'connect-timeout' | 'disconnected' | 'failed' | 'retry' | 'online' | 'resync' | 'probe' | 'stalled';
 
 export const INITIAL_RELAY_FALLBACK_MS = 8_000;
 const DIRECT_RESTART_ATTEMPTS = 2;
 export const FAILED_RELAY_AFTER_MS = 10_000;
 const RESTART_RETRY_MS: readonly number[] = [3_000, 5_000, 8_000, 13_000, 15_000];
+export const RELAY_PROBE_BACKOFF_MS: readonly number[] = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000];
 export const RELAY_PROBE_INTERVAL_MS = 60_000;
+export const RELAY_PROBE_SETTLE_MS = 10_000;
+export const RELAY_PROBE_STABLE_MS = 3 * 60_000;
 export const KEEPALIVE_INTERVAL_MS = 5_000;
-export const MAX_RELAY_PROBES = 3;
-export const RELAY_PROBE_SLOW_INTERVAL_MS = 5 * 60_000;
+
+export function relayProbeDelay(failures: number): number {
+  return RELAY_PROBE_BACKOFF_MS[Math.min(Math.max(failures, 0), RELAY_PROBE_BACKOFF_MS.length - 1)] ?? RELAY_PROBE_INTERVAL_MS;
+}
 
 function isRelayUrl(url: string): boolean {
   return /^turns?:/i.test(url);
@@ -38,8 +43,12 @@ export function hasRelay(servers: readonly RTCIceServer[]): boolean {
   return servers.some((server) => (Array.isArray(server.urls) ? server.urls : [server.urls]).some(isRelayUrl));
 }
 
-export function restartUsesRelay(attempt: number, failingSince: number | null, now: number): boolean {
-  return attempt >= DIRECT_RESTART_ATTEMPTS || (failingSince !== null && now - failingSince >= FAILED_RELAY_AFTER_MS);
+function relayCredentialKey(servers: readonly RTCIceServer[]): string {
+  return JSON.stringify(servers.filter((server) => hasRelay([server])));
+}
+
+export function restartUsesRelay(attempt: number, failingSince: number | null, now: number, connectedOnce = false): boolean {
+  return connectedOnce || attempt >= DIRECT_RESTART_ATTEMPTS || (failingSince !== null && now - failingSince >= FAILED_RELAY_AFTER_MS);
 }
 
 export function retryDelay(attempt: number): number {
@@ -116,6 +125,7 @@ export const NETWORK_CHANGE_RECOVER_MS = 4_000;
 export const CREDENTIAL_REFRESH_MS = 40 * 60 * 1000;
 export const AUDIO_MAX_BITRATE = 32_000;
 export const AUDIO_UNSTABLE_JITTER_TARGET_MS = 120;
+export const AUDIO_UNSTABLE_HOLD_MS = 30_000;
 export const VIDEO_MAX_BITRATE = 1_500_000;
 export const VIDEO_DEGRADED_MAX_BITRATE = 600_000;
 export const VIDEO_UNSTABLE_MAX_BITRATE = 350_000;
@@ -235,6 +245,18 @@ export function tuneAudioSdp(sdp: string): string {
     })
     .join('');
 }
+
+const SDP_CANDIDATE_LINE = /^a=(?:candidate:|end-of-candidates)[^\r\n]*(?:\r?\n|$)/gm;
+const SDP_ICE_UFRAG = /^a=ice-ufrag:(\S+)/m;
+
+export function withoutCandidates(sdp: string): string {
+  return sdp.replace(SDP_CANDIDATE_LINE, '');
+}
+
+export function iceUfrag(sdp: string): string | null {
+  return SDP_ICE_UFRAG.exec(sdp)?.[1] ?? null;
+}
+
 export const MAX_REMOTE_CANDIDATES = 200;
 export const DTLS_VERIFY_TIMEOUT_MS = 10_000;
 const MAX_SDP_LENGTH = 14_000;
@@ -256,6 +278,7 @@ interface PeerSessionDeps {
 export interface IceRefresh {
   iceServers: RTCIceServer[];
   degrade?: DegradeStep | null;
+  expiresAt?: number | null;
 }
 
 export interface PeerSessionOptions {
@@ -263,6 +286,7 @@ export interface PeerSessionOptions {
   kind: CallKind;
   mobile: boolean;
   iceServers: RTCIceServer[];
+  iceExpiresAt?: number | null;
   degrade?: DegradeStep | null;
   localStream: MediaStream | null;
   sendSignal: (type: SignalType, payload: Record<string, unknown>) => void;
@@ -334,7 +358,7 @@ export function screenAudioCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[]
   return codecs.filter((codec) => mimeOf(codec) === 'audio/opus');
 }
 
-function isCompactScreenCodec(codec: RTCRtpCodec): boolean {
+function isCompactVideoCodec(codec: RTCRtpCodec): boolean {
   const mime = mimeOf(codec);
   const fmtp = (codec.sdpFmtpLine ?? '').toLowerCase();
   if (mime === 'video/vp8') {
@@ -350,18 +374,32 @@ function isCompactScreenCodec(codec: RTCRtpCodec): boolean {
 }
 
 const SCREEN_CODEC_ORDER = ['video/vp9', 'video/av1', 'video/vp8', 'video/h264'];
+const CAMERA_REPAIR_CODECS: ReadonlySet<string> = new Set(['video/rtx', 'video/red', 'video/ulpfec']);
 
-function isScreenAv1(codec: RTCRtpCodec): boolean {
+function isAv1(codec: RTCRtpCodec): boolean {
   return mimeOf(codec) === 'video/av1';
 }
 
+function compactVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
+  const primary = codecs.filter((codec) => isCompactVideoCodec(codec) || isAv1(codec));
+  return primary.some((codec) => !isAv1(codec)) ? primary : [];
+}
+
 export function screenVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
-  const primary = codecs.filter((codec) => isCompactScreenCodec(codec) || isScreenAv1(codec));
-  if (primary.filter((codec) => !isScreenAv1(codec)).length === 0) {
+  const primary = compactVideoCodecs(codecs);
+  if (primary.length === 0) {
     return [];
   }
   const ordered = [...primary].sort((a, b) => SCREEN_CODEC_ORDER.indexOf(mimeOf(a)) - SCREEN_CODEC_ORDER.indexOf(mimeOf(b)));
   return [...ordered, ...codecs.filter((codec) => mimeOf(codec) === 'video/rtx')];
+}
+
+export function cameraVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
+  const primary = compactVideoCodecs(codecs);
+  if (primary.length === 0) {
+    return [];
+  }
+  return [...primary, ...codecs.filter((codec) => CAMERA_REPAIR_CODECS.has(mimeOf(codec)))];
 }
 
 export function extractSdpFingerprints(sdp: string): string[] {
@@ -431,6 +469,11 @@ function isDescription(value: unknown, type: 'offer' | 'answer'): value is RTCSe
   return description.type === type && typeof description.sdp === 'string' && description.sdp.length > 0 && description.sdp.length <= MAX_SDP_LENGTH;
 }
 
+function isOversizedDescription(value: unknown): boolean {
+  const sdp = typeof value === 'object' && value !== null ? (value as Record<string, unknown>).sdp : undefined;
+  return typeof sdp === 'string' && sdp.length > MAX_SDP_LENGTH;
+}
+
 function parseFingerprints(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_FINGERPRINTS) {
     return null;
@@ -479,6 +522,30 @@ export function senderParameters(current: RTCRtpSendParameters, cap: SenderCap, 
     next.degradationPreference = cap.degradationPreference;
   }
   return next;
+}
+
+function nominatedPairs(report: RTCStatsReport | null): Array<Record<string, unknown>> {
+  const pairs: Array<Record<string, unknown>> = [];
+  report?.forEach((entry: Record<string, unknown>) => {
+    if (entry.type === 'candidate-pair' && entry.nominated === true && entry.state === 'succeeded') {
+      pairs.push(entry);
+    }
+  });
+  return pairs;
+}
+
+function uplinkIn(report: RTCStatsReport | null): number | null {
+  let estimate: number | null = null;
+  for (const pair of nominatedPairs(report)) {
+    if (typeof pair.availableOutgoingBitrate === 'number') {
+      estimate = pair.availableOutgoingBitrate;
+    }
+  }
+  return estimate;
+}
+
+function relayedIn(report: RTCStatsReport | null): boolean {
+  return nominatedPairs(report).some((pair) => (report?.get(String(pair.localCandidateId)) as Record<string, unknown> | undefined)?.candidateType === 'relay');
 }
 
 const KEYFRAME_REFRESH_GAP_MS = 2_000;
@@ -532,13 +599,21 @@ export class PeerSession {
   private attempt = 0;
   private failingSince: number | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private probeTimer: ReturnType<typeof setInterval> | null = null;
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private probeCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private directStableTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-  private probePending = false;
   private probeFailures = 0;
-  private probeInterval = 0;
+  private routeRelayed = false;
+  private directSince: number | null = null;
   private relayCredentialsDropped = false;
+  private relayExpiresAt: number | null;
   private relayRefresh: Promise<void> | null = null;
+  private remoteUfrag: string | null = null;
+  private voiceBufferedAt = Number.NEGATIVE_INFINITY;
+  private voiceBufferTimer: ReturnType<typeof setTimeout> | null = null;
+  private capsTask: Promise<void> | null = null;
+  private capsDirty = false;
   private uplinkBps: number | null = null;
   private reportedDegrade: DegradeStep | null = null;
 
@@ -548,8 +623,10 @@ export class PeerSession {
     this.polite = options.role === 'callee';
     this.degrade = options.degrade ?? null;
     this.allServers = [...options.iceServers];
+    this.relayEnabled = hasRelay(this.allServers);
+    this.relayExpiresAt = options.iceExpiresAt ?? null;
     this.connection = this.deps.createConnection({
-      iceServers: directServers(options.iceServers),
+      iceServers: this.serversFor(this.relayEnabled),
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require',
       iceCandidatePoolSize: 1,
@@ -597,6 +674,7 @@ export class PeerSession {
     const audio = this.deps.codecCapabilities('audio');
     const video = this.deps.codecCapabilities('video');
     this.preferCodecs(this.transceiversOf('audio')[0], preferredAudioCodecs(audio));
+    this.preferCodecs(this.cameraTransceiver(), cameraVideoCodecs(video));
     this.preferCodecs(this.screenTransceiver(), screenVideoCodecs(video));
     this.preferCodecs(this.screenAudioTransceiver(), screenAudioCodecs(audio));
   }
@@ -638,6 +716,9 @@ export class PeerSession {
   private async handleDescription(type: 'offer' | 'answer', payload: Record<string, unknown>): Promise<void> {
     const description = payload.description;
     const fingerprints = parseFingerprints(payload.fingerprints);
+    if (this.connected && isOversizedDescription(description)) {
+      return;
+    }
     if (!isDescription(description, type) || !fingerprints) {
       this.fatal('invalid-description');
       return;
@@ -656,6 +737,7 @@ export class PeerSession {
     this.remoteFingerprints = fingerprints;
     this.dtlsChecked = false;
     await connection.setRemoteDescription(description);
+    this.noteRemoteUfrag(description.sdp ?? '');
     await this.flushCandidates();
     if (type === 'offer') {
       if (this.polite && !this.control) {
@@ -736,14 +818,15 @@ export class PeerSession {
     }
   }
 
-  private sendDescription(type: 'offer' | 'answer'): void {
+  private sendDescription(type: 'offer' | 'answer', resend = false): void {
     const description = this.connection.localDescription;
     if (!description || this.closed) {
       return;
     }
+    const sdp = resend ? withoutCandidates(description.sdp) : description.sdp;
     this.options.sendSignal(type, {
-      description: { type: description.type, sdp: description.sdp },
-      fingerprints: extractSdpFingerprints(description.sdp),
+      description: { type: description.type, sdp },
+      fingerprints: extractSdpFingerprints(sdp),
     });
   }
 
@@ -804,6 +887,17 @@ export class PeerSession {
     for (const candidate of pending) {
       await this.addCandidate(candidate);
     }
+  }
+
+  private noteRemoteUfrag(sdp: string): void {
+    const ufrag = iceUfrag(sdp);
+    if (ufrag === null) {
+      return;
+    }
+    if (this.remoteUfrag !== null && this.remoteUfrag !== ufrag) {
+      this.receivedCandidates = 0;
+    }
+    this.remoteUfrag = ufrag;
   }
 
   private handleTrack(event: RTCTrackEvent): void {
@@ -875,6 +969,7 @@ export class PeerSession {
           return;
         }
         this.options.onConnection('interrupted');
+        this.noteRouteFailure();
         if (this.retryTimer === null) {
           this.recover('disconnected');
         }
@@ -884,6 +979,7 @@ export class PeerSession {
     if (state === 'failed') {
       this.clearDisconnectTimer();
       this.options.onConnection('interrupted');
+      this.noteRouteFailure();
       this.failingSince ??= this.deps.now();
       if (this.retryTimer === null) {
         this.recover('failed');
@@ -911,9 +1007,6 @@ export class PeerSession {
   }
 
   recoverIfUnhealthy(reason: 'online' | 'resync'): void {
-    if (reason === 'online') {
-      this.probeFailures = 0;
-    }
     if (this.closed || this.retryTimer !== null) {
       return;
     }
@@ -923,8 +1016,23 @@ export class PeerSession {
       }
       return;
     }
+    if (this.initialConnectPending() || this.disconnectTimer !== null) {
+      return;
+    }
     this.failingSince ??= this.deps.now();
     this.recover(reason);
+  }
+
+  recoverStalled(): void {
+    if (this.closed || this.retryTimer !== null || this.disconnectTimer !== null || !this.isIceHealthy()) {
+      return;
+    }
+    this.networkChangeTimer = cancelTimeout(this.networkChangeTimer);
+    this.restartSilentRoute('stalled');
+  }
+
+  private initialConnectPending(): boolean {
+    return !this.connected && this.connectTimer !== null && this.connection.iceConnectionState === 'checking';
   }
 
   private watchNetworkChange(): void {
@@ -939,20 +1047,34 @@ export class PeerSession {
         }
         this.networkChangeTimer = null;
         if (!this.closed && this.retryTimer === null && this.isIceHealthy() && start && end && start.pairId === end.pairId && end.bytesReceived <= start.bytesReceived) {
-          this.options.onRestart?.('online', this.relayEnabled);
-          this.restartIce();
+          this.restartSilentRoute('online');
         }
       });
     }, NETWORK_CHANGE_RECOVER_MS);
     this.networkChangeTimer = timer;
   }
 
-  private async pairReceipt(): Promise<PairReceipt | null> {
-    try {
-      return selectedPairReceipt(await this.connection.getStats());
-    } catch {
-      return null;
+  private restartSilentRoute(reason: RestartReason): void {
+    this.options.onRestart?.(reason, this.relayEnabled);
+    this.restartIce(true);
+    if (this.relayEnabled) {
+      this.refreshStaleRelay();
     }
+  }
+
+  resumeSignaling(): void {
+    if (this.closed) {
+      return;
+    }
+    const resent = this.resendPendingOffer();
+    if (!resent && !this.isIceHealthy()) {
+      this.restartIce();
+    }
+  }
+
+  private async pairReceipt(): Promise<PairReceipt | null> {
+    const report = await this.readStats();
+    return report ? selectedPairReceipt(report) : null;
   }
 
   private recover(reason: RestartReason, forceRelay = false): void {
@@ -961,18 +1083,14 @@ export class PeerSession {
     }
     const now = this.deps.now();
     this.failingSince ??= now;
-    const relay = hasRelay(this.allServers) && (forceRelay || this.relayEnabled || restartUsesRelay(this.attempt, this.failingSince, now));
+    const relay = hasRelay(this.allServers) && (forceRelay || this.relayEnabled || restartUsesRelay(this.attempt, this.failingSince, now, this.connected));
     this.useServers(relay);
     const first = this.attempt === 0;
     this.attempt += 1;
     this.options.onRestart?.(reason, relay);
     this.restartIce(first);
-    if (relay && this.relayCredentialsDropped) {
-      void this.refreshRelayCredentials().then(() => {
-        if (!this.closed && this.relayEnabled && !this.isIceHealthy()) {
-          this.restartIce(true);
-        }
-      });
+    if (relay) {
+      this.refreshStaleRelay();
     }
     this.clearRetryTimer();
     this.retryTimer = setTimeout(() => {
@@ -983,10 +1101,14 @@ export class PeerSession {
     }, retryDelay(this.attempt));
   }
 
+  private serversFor(relay: boolean): RTCIceServer[] {
+    return relay ? this.allServers : directServers(this.allServers);
+  }
+
   private useServers(relay: boolean): void {
     this.relayEnabled = relay;
     try {
-      this.connection.setConfiguration({ ...this.connection.getConfiguration(), iceServers: relay ? this.allServers : directServers(this.allServers) });
+      this.connection.setConfiguration({ ...this.connection.getConfiguration(), iceServers: this.serversFor(relay) });
     } catch {
       return;
     }
@@ -1001,50 +1123,111 @@ export class PeerSession {
     if (this.closed) {
       return;
     }
-    if (!relayed) {
-      this.probeFailures = 0;
-      this.probePending = false;
-      this.stopProbe();
-      return;
+    if (relayed) {
+      this.noteRelayedRoute();
+    } else {
+      this.noteDirectRoute();
     }
-    this.startProbeTimer(this.probeFailures >= MAX_RELAY_PROBES ? RELAY_PROBE_SLOW_INTERVAL_MS : RELAY_PROBE_INTERVAL_MS);
   }
 
-  private startProbeTimer(interval: number): void {
-    if (this.probeTimer !== null && this.probeInterval === interval) {
-      return;
+  private noteRelayedRoute(): void {
+    if (this.directSince !== null) {
+      this.countDirectFailure();
     }
+    this.routeRelayed = true;
+    this.scheduleProbe();
+  }
+
+  private noteDirectRoute(): void {
     this.stopProbe();
-    this.probeInterval = interval;
-    this.probeTimer = setInterval(() => {
-      void this.probeTick();
-    }, interval);
-  }
-
-  private async probeTick(): Promise<void> {
-    if (this.probePending) {
-      this.probePending = false;
-      if (await this.isRelayed()) {
-        this.probeFailures += 1;
-      } else {
-        this.probeFailures = 0;
-        this.stopProbe();
-        return;
-      }
-      if (this.probeFailures >= MAX_RELAY_PROBES) {
-        this.startProbeTimer(RELAY_PROBE_SLOW_INTERVAL_MS);
-      }
-    }
-    if (this.closed || !this.isIceHealthy() || this.retryTimer !== null || this.options.canProbeDirect?.() === false) {
+    if (!this.routeRelayed) {
       return;
     }
-    this.probePending = true;
+    this.routeRelayed = false;
+    this.directSince = this.deps.now();
+    this.directStableTimer = cancelTimeout(this.directStableTimer);
+    this.directStableTimer = setTimeout(() => {
+      this.directStableTimer = null;
+      void this.confirmDirectRoute();
+    }, RELAY_PROBE_STABLE_MS);
+  }
+
+  private async confirmDirectRoute(): Promise<void> {
+    if (this.closed || this.directSince === null) {
+      return;
+    }
+    const relayed = await this.isRelayed();
+    if (this.closed || this.directSince === null) {
+      return;
+    }
+    if (relayed) {
+      this.noteRelayedRoute();
+      return;
+    }
+    if (this.isIceHealthy()) {
+      this.directSince = null;
+      this.probeFailures = 0;
+    }
+  }
+
+  private noteRouteFailure(): void {
+    if (this.directSince !== null && this.deps.now() - this.directSince < RELAY_PROBE_STABLE_MS) {
+      this.countDirectFailure();
+      this.routeRelayed = true;
+    }
+  }
+
+  private countDirectFailure(): void {
+    this.directSince = null;
+    this.directStableTimer = cancelTimeout(this.directStableTimer);
+    this.probeFailures += 1;
+  }
+
+  private scheduleProbe(): void {
+    if (this.closed || this.probeTimer !== null || this.probeCheckTimer !== null) {
+      return;
+    }
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      this.probeTick();
+    }, relayProbeDelay(this.probeFailures));
+  }
+
+  private probeTick(): void {
+    if (this.closed) {
+      return;
+    }
+    if (!this.isIceHealthy() || this.retryTimer !== null || this.options.canProbeDirect?.() === false) {
+      this.scheduleProbe();
+      return;
+    }
     this.options.onRestart?.('probe', true);
     this.restartIce(true);
+    this.probeCheckTimer = setTimeout(() => {
+      this.probeCheckTimer = null;
+      void this.checkProbe();
+    }, RELAY_PROBE_SETTLE_MS);
+  }
+
+  private async checkProbe(): Promise<void> {
+    const relayed = await this.isRelayed();
+    if (this.closed) {
+      return;
+    }
+    if (!this.isIceHealthy()) {
+      this.probeFailures += 1;
+      return;
+    }
+    if (!relayed) {
+      this.noteDirectRoute();
+      return;
+    }
+    this.probeFailures += 1;
+    this.scheduleProbe();
   }
 
   private stopProbe(): void {
-    this.probeTimer = cancelInterval(this.probeTimer);
+    this.probeTimer = cancelTimeout(this.probeTimer);
   }
 
   private startKeepalive(): void {
@@ -1090,7 +1273,7 @@ export class PeerSession {
     if (this.connection.signalingState !== 'have-local-offer' || this.makingOffer || !this.connection.localDescription) {
       return false;
     }
-    this.sendDescription('offer');
+    this.sendDescription('offer', true);
     return true;
   }
 
@@ -1343,8 +1526,28 @@ export class PeerSession {
       return;
     }
     this.unstable = unstable;
-    this.bufferVoice(unstable);
+    this.holdVoiceBuffer(unstable);
     await this.applyCaps();
+  }
+
+  private holdVoiceBuffer(unstable: boolean): void {
+    this.voiceBufferTimer = cancelTimeout(this.voiceBufferTimer);
+    if (unstable) {
+      this.voiceBufferedAt = this.deps.now();
+      this.bufferVoice(true);
+      return;
+    }
+    const remaining = this.voiceBufferedAt + AUDIO_UNSTABLE_HOLD_MS - this.deps.now();
+    if (remaining <= 0) {
+      this.bufferVoice(false);
+      return;
+    }
+    this.voiceBufferTimer = setTimeout(() => {
+      this.voiceBufferTimer = null;
+      if (!this.closed && !this.unstable) {
+        this.bufferVoice(false);
+      }
+    }, remaining);
   }
 
   private bufferVoice(unstable: boolean): void {
@@ -1418,11 +1621,11 @@ export class PeerSession {
     await this.applyCaps();
   }
 
-  async refreshBandwidth(): Promise<void> {
+  async refreshBandwidth(report?: RTCStatsReport): Promise<void> {
     if (this.closed || !this.verified) {
       return;
     }
-    const estimate = await this.uplinkEstimate();
+    const estimate = uplinkIn(report ?? (await this.readStats()));
     if (estimate === null || this.closed) {
       return;
     }
@@ -1431,7 +1634,7 @@ export class PeerSession {
       return;
     }
     this.uplinkBps = estimate;
-    await this.applyCaps();
+    await this.applyCaps(report);
   }
 
   private fitToUplink(cap: number, sharingScreen: boolean): number {
@@ -1443,45 +1646,55 @@ export class PeerSession {
     return Math.min(cap, Math.max(VIDEO_MIN_ADAPTIVE_BITRATE, available));
   }
 
-  private async uplinkEstimate(): Promise<number | null> {
+  private async readStats(): Promise<RTCStatsReport | null> {
     try {
-      const report = await this.connection.getStats();
-      let estimate: number | null = null;
-      report.forEach((entry: Record<string, unknown>) => {
-        if (entry.type === 'candidate-pair' && entry.nominated === true && entry.state === 'succeeded' && typeof entry.availableOutgoingBitrate === 'number') {
-          estimate = entry.availableOutgoingBitrate;
-        }
-      });
-      return estimate;
+      return await this.connection.getStats();
     } catch {
       return null;
     }
   }
 
+  private statsReader(report?: RTCStatsReport): () => Promise<RTCStatsReport | null> {
+    let pending: Promise<RTCStatsReport | null> | null = report ? Promise.resolve(report) : null;
+    return () => {
+      pending ??= this.readStats();
+      return pending;
+    };
+  }
+
   private async isRelayed(): Promise<boolean> {
+    return relayedIn(await this.readStats());
+  }
+
+  private applyCaps(report?: RTCStatsReport): Promise<void> {
+    if (this.capsTask) {
+      this.capsDirty = true;
+      return this.capsTask;
+    }
+    this.capsTask = this.runCaps(report);
+    return this.capsTask;
+  }
+
+  private async runCaps(report?: RTCStatsReport): Promise<void> {
     try {
-      const report = await this.connection.getStats();
-      let relayed = false;
-      report.forEach((entry: Record<string, unknown>) => {
-        if (entry.type === 'candidate-pair' && entry.nominated === true && entry.state === 'succeeded') {
-          const local = report.get(String(entry.localCandidateId)) as Record<string, unknown> | undefined;
-          if (local?.candidateType === 'relay') {
-            relayed = true;
-          }
-        }
-      });
-      return relayed;
-    } catch {
-      return false;
+      let current = report;
+      do {
+        this.capsDirty = false;
+        await this.applyCapsOnce(current);
+        current = undefined;
+      } while (this.capsDirty && !this.closed);
+    } finally {
+      this.capsTask = null;
     }
   }
 
-  private async applyCaps(): Promise<void> {
+  private async applyCapsOnce(report?: RTCStatsReport): Promise<void> {
     if (this.closed) {
       return;
     }
+    const read = this.statsReader(report);
     const degradeVideo = this.degrade === 'video-360';
-    const audioOnly = this.degrade === 'audio-only-relay' && (await this.isRelayed());
+    const audioOnly = this.degrade === 'audio-only-relay' && relayedIn(await read());
     await this.setSenderCap(this.audioSender(), { maxBitrate: AUDIO_MAX_BITRATE, priority: 'high' });
     const videoSender = this.cameraTransceiver()?.sender;
     const screenSender = this.screenTransceiver()?.sender;
@@ -1518,12 +1731,12 @@ export class PeerSession {
       this.movie
         ? screenEncoding({
         movie: this.movie,
-        relayed: this.movie && screenSender?.track ? await this.isRelayed() : false,
+        relayed: this.movie && screenSender?.track ? relayedIn(await read()) : false,
         degrade: this.degrade,
         width: screenSettings?.width ?? null,
         height: screenSettings?.height ?? null,
         frameRate: screenSettings?.frameRate ?? null,
-        uplinkBps: this.movie && screenSender?.track ? await this.uplinkEstimate() : null,
+        uplinkBps: this.movie && screenSender?.track ? uplinkIn(await read()) : null,
       })
         : shareCap(this.loadLevel, screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
     );
@@ -1566,10 +1779,7 @@ export class PeerSession {
         return;
       }
       void refresh()
-        .then((result) => {
-          this.applyRefresh(result);
-          return result ? this.moveRelayToFreshCredentials() : undefined;
-        })
+        .then((result) => (this.applyRefresh(result) ? this.moveRelayToFreshCredentials() : undefined))
         .catch(() => undefined)
         .finally(() => this.scheduleCredentialRefresh());
     }, CREDENTIAL_REFRESH_MS);
@@ -1586,15 +1796,33 @@ export class PeerSession {
     this.relayCredentialsDropped = true;
   }
 
-  private applyRefresh(result: IceRefresh | null): void {
+  private applyRefresh(result: IceRefresh | null): boolean {
     if (!result || this.closed) {
-      return;
+      return false;
     }
+    const previousRelay = relayCredentialKey(this.allServers);
     this.allServers = [...result.iceServers];
-    this.useServers(this.relayEnabled);
+    this.relayExpiresAt = result.expiresAt ?? null;
+    this.useServers(hasRelay(this.allServers));
     if (result.degrade !== undefined) {
       void this.applyDegrade(result.degrade);
     }
+    return relayCredentialKey(this.allServers) !== previousRelay;
+  }
+
+  private relayCredentialsStale(): boolean {
+    return this.relayCredentialsDropped || (this.relayExpiresAt !== null && this.deps.now() >= this.relayExpiresAt);
+  }
+
+  private refreshStaleRelay(): void {
+    if (this.relayRefresh || !this.options.refreshIceServers || !this.relayCredentialsStale()) {
+      return;
+    }
+    void this.refreshRelayCredentials().then(() => {
+      if (!this.closed && !this.isIceHealthy()) {
+        this.restartIce(true);
+      }
+    });
   }
 
   private refreshRelayCredentials(): Promise<void> {
@@ -1638,7 +1866,10 @@ export class PeerSession {
     this.closed = true;
     this.clearDisconnectTimer();
     this.clearRetryTimer();
-    this.probeTimer = cancelInterval(this.probeTimer);
+    this.probeTimer = cancelTimeout(this.probeTimer);
+    this.probeCheckTimer = cancelTimeout(this.probeCheckTimer);
+    this.directStableTimer = cancelTimeout(this.directStableTimer);
+    this.voiceBufferTimer = cancelTimeout(this.voiceBufferTimer);
     this.keepaliveTimer = cancelInterval(this.keepaliveTimer);
     this.connectTimer = cancelTimeout(this.connectTimer);
     this.refreshTimer = cancelTimeout(this.refreshTimer);
