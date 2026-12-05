@@ -36,8 +36,14 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
   }, [inGroup, phase, origin, callId, kind, participants.length, groupsEnabled, available, supported, oneToOneTarget]);
   const closeInvite = useCallback(() => {
     setInviteOpen(false);
-    controller?.clearInvites();
+    controller?.closeInvitePicker();
   }, [controller]);
+  const inAnyCall = inGroup || phase === 'joining' || oneToOneTarget !== null;
+  useEffect(() => {
+    if (!inAnyCall) {
+      controller?.clearInvites();
+    }
+  }, [inAnyCall, controller]);
   useEffect(() => {
     if (inviteOpen && !inviteTarget) {
       closeInvite();

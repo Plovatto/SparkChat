@@ -2248,13 +2248,13 @@ describe('voice leveling', () => {
     expect(stopped).toBeGreaterThan(0);
   });
 
-  it('steps the camera down for glitching audio playout but keeps the screen share level', async () => {
+  it('steps the camera down for glitching audio playout and system pressure but keeps the screen share level', async () => {
     const media = micMedia();
     const w = await world({
       alice: {
         acquireMedia: () => Promise.resolve({ stream: media.stream, cameraFailed: false }),
         createVoiceLeveler: () => fakeLeveler(true),
-        watchPressure: () => ({ current: () => 'nominal', stop: () => undefined }),
+        watchPressure: () => ({ current: () => 'critical', stop: () => undefined }),
       },
     });
     await connectCall(w);

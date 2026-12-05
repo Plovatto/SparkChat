@@ -325,6 +325,10 @@ export class GroupCallController {
     this.deps.socket.emit('group-call:candidates', { callId });
   }
 
+  closeInvitePicker(): void {
+    this.update({ candidates: null, inviteError: null, inviteErrors: {} });
+  }
+
   clearInvites(): void {
     this.pendingInvites = [];
     this.update({ candidates: null, invites: {}, inviteError: null, inviteErrors: {} });

@@ -597,6 +597,15 @@ describe('invites and availability', () => {
     expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: {} });
   });
 
+  it('keeps invite outcomes when the picker closes and drops only the candidates and errors', () => {
+    const c = build();
+    c.requestCandidates(CALL_ID);
+    socket.serverEmit('group-call:candidates-result', { callId: CALL_ID, userIds: ['carol'] });
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'carol', outcome: 'ringing' });
+    c.closeInvitePicker();
+    expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: { carol: 'ringing' }, inviteError: null, inviteErrors: {} });
+  });
+
   it('does not invite someone whose key cannot be verified and reports server refusals', async () => {
     const c = build();
     await c.invite({ callId: CALL_ID, kind: 'voice' }, 'carol');

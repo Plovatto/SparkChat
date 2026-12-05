@@ -277,7 +277,7 @@ export class LoadAdapter {
     this.sample = reading.sample;
     const hidden = context.hidden ?? false;
     this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, playoutRatio: reading.playoutRatio, pressure: context.pressure, hidden }, now);
-    this.encoder = nextLoad(this.encoder, { cpuRatio: reading.cpuRatio, pressure: context.pressure, hidden }, now);
+    this.encoder = nextLoad(this.encoder, { cpuRatio: reading.cpuRatio, pressure: null, hidden }, now);
     this.strain = nextStrain(this.strain, { pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };

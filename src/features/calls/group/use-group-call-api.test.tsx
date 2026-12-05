@@ -18,6 +18,7 @@ function fakeController(media: Partial<GroupCallSnapshot['media']> = {}) {
     changeScreenSource: vi.fn(() => Promise.resolve('sharing')),
     switchCamera: vi.fn(() => Promise.resolve()),
     clearInvites: vi.fn(),
+    closeInvitePicker: vi.fn(),
   };
   return controller;
 }
@@ -61,5 +62,15 @@ describe('useGroupCallApi camera flip', () => {
     act(() => result.current.flipCamera());
     expect(devicePrefs.get()).toMatchObject({ facing: 'environment', videoInput: '' });
     expect(controller.switchCamera).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useGroupCallApi invite picker', () => {
+  it('closes the picker without forgetting the invites of the call', () => {
+    const controller = fakeController();
+    const { result } = renderApi(controller);
+    act(() => result.current.closeInvite());
+    expect(controller.closeInvitePicker).toHaveBeenCalledTimes(1);
+    expect(controller.clearInvites).not.toHaveBeenCalled();
   });
 });

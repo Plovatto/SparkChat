@@ -328,18 +328,17 @@ describe('LoadAdapter', () => {
     expect(adapter.observe(tick(10, 20, 40, 350), context, 10_000).light).toBe(true);
   });
 
-  it('lowers the share level only for encoder or system load, never for playout glitches', () => {
+  it('lowers the share level only when the encoder itself is cpu limited, never for system pressure or playout glitches', () => {
     const adapter = new LoadAdapter();
-    const context = { pressure: null, shareTrackId: null };
-    let verdict = adapter.observe(report([playout(0, 10)]), context, 0);
+    const pressured = { pressure: 'critical' as const, shareTrackId: null };
+    let verdict = adapter.observe(report([playout(0, 10), outbound('2', 0, 10)]), pressured, 0);
     for (let index = 1; index <= 8; index += 1) {
-      verdict = adapter.observe(report([playout(index * 0.2, 10 + index * 2)]), context, index * 2_000);
+      verdict = adapter.observe(report([playout(index * 0.2, 10 + index * 2), outbound('2', 0, 10 + index * 2)]), pressured, index * 2_000);
     }
     expect(verdict.level).toBe(3);
     expect(verdict.shareLevel).toBe(0);
-    const pressured = { pressure: 'critical' as const, shareTrackId: null };
-    adapter.observe(report([playout(1.6, 28)]), pressured, 18_000);
-    expect(adapter.observe(report([playout(1.6, 30)]), pressured, 20_000).shareLevel).toBe(1);
+    adapter.observe(report([playout(1.6, 28), outbound('2', 2, 28)]), pressured, 18_000);
+    expect(adapter.observe(report([playout(1.6, 30), outbound('2', 4, 30)]), pressured, 20_000).shareLevel).toBe(1);
   });
 
   it('lightens voice processing on an audio-only call whose playout keeps glitching', () => {

@@ -501,6 +501,10 @@
   font-size: 12px;
 }
 
+.sc-group-invite__detail--error {
+  color: var(--sc-danger);
+}
+
 .sc-group-invite__send,
 .sc-group-invite__state {
   display: inline-flex;
