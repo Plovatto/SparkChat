@@ -541,6 +541,25 @@ describe('incoming rings', () => {
     await ring(CALL_ID, -1);
     expect(c.getSnapshot().incoming).toEqual([]);
   });
+
+  it('rings again when the same call invites again after an earlier ring ended', async () => {
+    const c = build();
+    await ring(CALL_ID, 45_000);
+    c.decline(CALL_ID);
+    await ring(CALL_ID, 45_000);
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    await ring(CALL_ID, 45_000);
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
+  });
+
+  it('drops a ring whose end arrives while the invite is still being checked', async () => {
+    const c = build();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    await flush();
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
 });
 
 describe('invites and availability', () => {

@@ -714,6 +714,7 @@ export class GroupCallController {
       return;
     }
     this.rememberKind(payload.callId, payload.kind);
+    this.endedRings.delete(payload.callId);
     void this.isGenuineInvite(payload)
       .catch(() => false)
       .then((genuine) => {
