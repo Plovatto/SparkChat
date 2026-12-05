@@ -4,15 +4,15 @@ import {
   FREEZE_AFTER_MS,
   LOAD_CALM,
   LoadAdapter,
-  LOAD_HOT_RATIO,
   LOAD_RECOVER_MS,
   nextFreeze,
   nextLoad,
   nextStrain,
+  PLAYOUT_GLITCH_COOL_RATIO,
   PLAYOUT_GLITCH_HOT_RATIO,
   readLoad,
   readShareFrames,
-  shareLoadCap,
+  shareCap,
   STRAIN_CALM,
   STRAIN_RECOVER_MS,
   type FreezeState,
@@ -56,19 +56,18 @@ describe('readLoad', () => {
     expect(readLoad(report([entry]), null).cpuRatio).toBe(1);
   });
 
-  it('treats audio playout glitches as load on calls without video', () => {
+  it('reports the share of audio playout that was synthesized since the previous sample, apart from the encoder', () => {
     const first = readLoad(report([playout(0, 10)]), null);
-    expect(first.cpuRatio).toBe(0);
+    expect(first.playoutRatio).toBe(0);
     const hot = readLoad(report([playout(2 * PLAYOUT_GLITCH_HOT_RATIO, 12)]), first.sample);
-    expect(hot.cpuRatio).toBeCloseTo(LOAD_HOT_RATIO);
-    const worse = readLoad(report([playout(1, 14)]), hot.sample);
-    expect(worse.cpuRatio).toBe(1);
-    expect(readLoad(report([playout(1, 16)]), worse.sample).cpuRatio).toBe(0);
+    expect(hot.playoutRatio).toBeCloseTo(PLAYOUT_GLITCH_HOT_RATIO);
+    expect(hot.cpuRatio).toBe(0);
+    expect(readLoad(report([playout(2 * PLAYOUT_GLITCH_HOT_RATIO, 14)]), hot.sample).playoutRatio).toBe(0);
   });
 
   it('ignores playout stats without durations', () => {
     const first = readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), null);
-    expect(readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), first.sample).cpuRatio).toBe(0);
+    expect(readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), first.sample).playoutRatio).toBe(0);
   });
 });
 
@@ -132,6 +131,24 @@ describe('nextLoad', () => {
     expect(state.level).toBe(0);
   });
 
+  it('raises the level on glitching playout and recovers once glitches fall below the cool ratio', () => {
+    const glitching: LoadSample = { cpuRatio: 0, playoutRatio: PLAYOUT_GLITCH_HOT_RATIO, pressure: null };
+    let state = nextLoad(nextLoad(LOAD_CALM, glitching, 0), glitching, 2_000);
+    expect(state.level).toBe(1);
+    const mild: LoadSample = { cpuRatio: 0, playoutRatio: PLAYOUT_GLITCH_COOL_RATIO / 2, pressure: null };
+    state = nextLoad(state, mild, 4_000);
+    state = nextLoad(state, mild, 4_000 + LOAD_RECOVER_MS);
+    expect(state.level).toBe(0);
+  });
+
+  it('holds the level while playout glitches stay between the cool and hot ratios', () => {
+    const between: LoadSample = { cpuRatio: 0, playoutRatio: (PLAYOUT_GLITCH_COOL_RATIO + PLAYOUT_GLITCH_HOT_RATIO) / 2, pressure: null };
+    let state: LoadState = { ...LOAD_CALM, level: 1 };
+    state = nextLoad(state, between, 0);
+    state = nextLoad(state, between, LOAD_RECOVER_MS * 3);
+    expect(state).toMatchObject({ level: 1, hotTicks: 0 });
+  });
+
   it('holds the level on a moderate sample', () => {
     const moderate: LoadSample = { cpuRatio: 0.15, pressure: 'fair' };
     let state: LoadState = { ...LOAD_CALM, level: 1 };
@@ -141,32 +158,21 @@ describe('nextLoad', () => {
   });
 });
 
-describe('shareLoadCap', () => {
-  it('caps a calm screen share to 1080p at 15 fps keeping detail', () => {
-    const cap = shareLoadCap(0, { width: 2560, height: 1440, unstable: false });
+describe('shareCap', () => {
+  it('caps a screen share to 1080p at 15 fps keeping detail', () => {
+    const cap = shareCap({ width: 2560, height: 1440, unstable: false });
     expect(cap.maxFramerate).toBe(15);
     expect(cap.scaleResolutionDownBy).toBeCloseTo(1.333, 2);
     expect(cap.degradationPreference).toBe('maintain-resolution');
   });
 
   it('keeps native size when the screen already fits', () => {
-    expect(shareLoadCap(0, { width: 1920, height: 1080, unstable: false }).scaleResolutionDownBy).toBe(1);
-    expect(shareLoadCap(0, { width: null, height: null, unstable: false }).scaleResolutionDownBy).toBe(1);
-  });
-
-  it('lowers frame rate first, then resolution, as load grows', () => {
-    const size = { width: 1920, height: 1080, unstable: false };
-    const levels = [0, 1, 2, 3].map((level) => shareLoadCap(level as 0 | 1 | 2 | 3, size));
-    expect(levels.map((cap) => cap.maxFramerate)).toEqual([15, 8, 5, 3]);
-    expect(levels[1]?.scaleResolutionDownBy).toBe(1);
-    expect(levels[2]?.scaleResolutionDownBy).toBeCloseTo(1.5);
-    for (let index = 1; index < levels.length; index += 1) {
-      expect(levels[index]?.maxBitrate).toBeLessThan(levels[index - 1]?.maxBitrate ?? 0);
-    }
+    expect(shareCap({ width: 1920, height: 1080, unstable: false }).scaleResolutionDownBy).toBe(1);
+    expect(shareCap({ width: null, height: null, unstable: false }).scaleResolutionDownBy).toBe(1);
   });
 
   it('balances frame rate and resolution on an unstable network so the share never stalls', () => {
-    const cap = shareLoadCap(0, { width: 1920, height: 1080, unstable: true });
+    const cap = shareCap({ width: 1920, height: 1080, unstable: true });
     expect(cap.degradationPreference).toBe('balanced');
     expect(cap.maxBitrate).toBeLessThanOrEqual(1_000_000);
   });

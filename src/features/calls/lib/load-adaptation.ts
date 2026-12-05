@@ -7,11 +7,13 @@ export interface LoadStatsSample {
 
 export interface LoadReading {
   cpuRatio: number;
+  playoutRatio: number;
   sample: LoadStatsSample;
 }
 
 export interface LoadSample {
   cpuRatio: number;
+  playoutRatio?: number;
   pressure: PressureState | null;
   hidden?: boolean;
 }
@@ -29,6 +31,7 @@ export const LOAD_HOT_TICKS = 2;
 export const LOAD_RECOVER_MS = 20_000;
 export const MAX_LOAD_LEVEL: LoadLevel = 3;
 export const PLAYOUT_GLITCH_HOT_RATIO = 0.02;
+export const PLAYOUT_GLITCH_COOL_RATIO = 0.01;
 
 function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -59,6 +62,7 @@ function shareSince(before: { cpu: number; total: number } | undefined, totals: 
 export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | null): LoadReading {
   const durations: LoadStatsSample['durations'] = {};
   let cpuRatio = 0;
+  let playoutRatio = 0;
   report.forEach((entry: Record<string, unknown>) => {
     if (entry.type === 'outbound-rtp' && entry.kind === 'video') {
       const key = typeof entry.mid === 'string' ? entry.mid : typeof entry.id === 'string' ? entry.id : '';
@@ -78,18 +82,18 @@ export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | nul
       }
       const key = `playout:${typeof entry.id === 'string' ? entry.id : ''}`;
       durations[key] = totals;
-      cpuRatio = Math.max(cpuRatio, Math.min(1, (shareSince(previous?.durations[key], totals) * LOAD_HOT_RATIO) / PLAYOUT_GLITCH_HOT_RATIO));
+      playoutRatio = Math.max(playoutRatio, shareSince(previous?.durations[key], totals));
     }
   });
-  return { cpuRatio, sample: { durations } };
+  return { cpuRatio, playoutRatio, sample: { durations } };
 }
 
 function isHot(sample: LoadSample): boolean {
-  return sample.cpuRatio >= LOAD_HOT_RATIO || sample.pressure === 'serious' || sample.pressure === 'critical';
+  return sample.cpuRatio >= LOAD_HOT_RATIO || (sample.playoutRatio ?? 0) >= PLAYOUT_GLITCH_HOT_RATIO || sample.pressure === 'serious' || sample.pressure === 'critical';
 }
 
 function isCool(sample: LoadSample): boolean {
-  return sample.cpuRatio < LOAD_COOL_RATIO && sample.pressure !== 'serious' && sample.pressure !== 'critical';
+  return sample.cpuRatio < LOAD_COOL_RATIO && (sample.playoutRatio ?? 0) < PLAYOUT_GLITCH_COOL_RATIO && sample.pressure !== 'serious' && sample.pressure !== 'critical';
 }
 
 export function nextLoad(state: LoadState, sample: LoadSample, now: number): LoadState {
@@ -110,15 +114,10 @@ export function nextLoad(state: LoadState, sample: LoadSample, now: number): Loa
   return { level: state.level, hotTicks: 0, calmSince };
 }
 
-export const SHARE_LOAD_FRAMERATE = [15, 8, 5, 3] as const;
-export const SHARE_LOAD_BITRATE = [2_500_000, 1_800_000, 1_200_000, 800_000] as const;
+export const SHARE_MAX_FRAMERATE = 15;
+export const SHARE_MAX_BITRATE = 2_500_000;
 export const SHARE_UNSTABLE_MAX_BITRATE = 1_000_000;
-const SHARE_LOAD_BOX: ReadonlyArray<readonly [number, number]> = [
-  [1920, 1080],
-  [1920, 1080],
-  [1280, 720],
-  [1280, 720],
-];
+const SHARE_BOX = [1920, 1080] as const;
 
 export interface ShareLoadInput {
   width: number | null;
@@ -143,13 +142,11 @@ export function fitInside(width: number | null, height: number | null, maxWidth:
   return Math.round(scale * 1000) / 1000;
 }
 
-export function shareLoadCap(level: LoadLevel, { width, height, unstable }: ShareLoadInput): ShareLoadCap {
-  const [maxWidth, maxHeight] = SHARE_LOAD_BOX[level] ?? [1280, 720];
-  const bitrate = SHARE_LOAD_BITRATE[level];
+export function shareCap({ width, height, unstable }: ShareLoadInput): ShareLoadCap {
   return {
-    maxBitrate: unstable ? Math.min(bitrate, SHARE_UNSTABLE_MAX_BITRATE) : bitrate,
-    scaleResolutionDownBy: fitInside(width, height, maxWidth, maxHeight),
-    maxFramerate: SHARE_LOAD_FRAMERATE[level],
+    maxBitrate: unstable ? SHARE_UNSTABLE_MAX_BITRATE : SHARE_MAX_BITRATE,
+    scaleResolutionDownBy: fitInside(width, height, SHARE_BOX[0], SHARE_BOX[1]),
+    maxFramerate: SHARE_MAX_FRAMERATE,
     degradationPreference: unstable ? 'balanced' : 'maintain-resolution',
   };
 }
@@ -270,7 +267,7 @@ export class LoadAdapter {
     const reading = readLoad(report, this.sample);
     this.sample = reading.sample;
     const hidden = context.hidden ?? false;
-    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, pressure: context.pressure, hidden }, now);
+    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, playoutRatio: reading.playoutRatio, pressure: context.pressure, hidden }, now);
     this.strain = nextStrain(this.strain, { pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };
