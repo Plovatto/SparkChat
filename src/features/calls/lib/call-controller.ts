@@ -33,6 +33,7 @@ import {
   type CallState,
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
+import { bufferHandoverEvents } from './handover-buffer';
 import { LoadAdapter, type LoadLevel } from './load-adaptation';
 import { nextInstability, nextRelay, nextStall, NO_STALL, readQuality, RELAY_UNKNOWN, selectedPairReceipt, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample, type StallState } from './call-stats';
 import type { LocalMedia } from './media-devices';
@@ -60,6 +61,7 @@ const GLARE_WINDOW_MS = 15_000;
 export const FALLBACK_STUN: RTCIceServer = { urls: 'stun:stun.cloudflare.com:3478' };
 const MAX_KNOWN_CALL_IDS = 200;
 const CAMERA_MUTE_GRACE_MS = 2_500;
+const MAX_CAMERA_RECOVERY_WAITS = 2;
 export const SOCKET_PROBE_TIMEOUT_MS = 9_000;
 const STATS_TIMEOUT_MS = STATS_INTERVAL_MS * 2;
 const OFFLINE_DROPPED_SIGNALS: ReadonlySet<SignalType> = new Set(['candidate', 'end-of-candidates', 'offer']);
@@ -145,7 +147,7 @@ export interface PeerSessionLike {
   setNetworkUnstable: (unstable: boolean) => Promise<void>;
   applyDegrade: (step: DegradeStep | null) => Promise<void>;
   refreshBandwidth?: (report?: RTCStatsReport) => Promise<void>;
-  setLoadLevel?: (level: LoadLevel) => Promise<void>;
+  setLoadLevel?: (level: LoadLevel, shareLevel?: LoadLevel) => Promise<void>;
   requestScreenKeyFrame?: () => boolean;
   recoverStalled?: () => void;
   resumeSignaling?: () => void;
@@ -219,6 +221,8 @@ export interface CallControllerDeps {
   isSocketReady?: () => boolean;
 }
 
+export type HandoverEvents = Pick<PeerSessionFactoryOptions, 'onConnection' | 'onFatal' | 'onRemoteStream' | 'onRemoteScreen' | 'onControl'>;
+
 export interface HandedOverCall {
   callId: string;
   kind: CallKind;
@@ -227,6 +231,9 @@ export interface HandedOverCall {
   screen: MediaStream | null;
   peerSession: PeerSessionLike | null;
   remoteStream: MediaStream | null;
+  remoteScreen: MediaStream | null;
+  remoteScreenInfo: ScreenInfo | null;
+  listen: (events: HandoverEvents) => void;
   release: () => void;
 }
 
@@ -284,6 +291,7 @@ interface Session {
   transferDeviceId: string | null;
   rawSignals: RawSignal[];
   seenTransfers: Set<string>;
+  handover?: HandoverEvents;
 }
 
 interface PendingIce {
@@ -298,7 +306,7 @@ function withMovie(info: ScreenInfo | null, movie: boolean): ScreenInfo | null {
   return info ? { ...info, movie } : null;
 }
 
-function toScreenInfo(stream: MediaStream): ScreenInfo | null {
+export function toScreenInfo(stream: MediaStream): ScreenInfo | null {
   try {
     const surface = describeShareSurface(stream);
     return surface ? { surface: surface.kind, label: surface.label } : null;
@@ -415,6 +423,7 @@ export class CallController {
   private cameraEpoch = 0;
   private readonly watchedCameras = new WeakSet<MediaStreamTrack>();
   private cameraMuteTimer: ReturnType<typeof setTimeout> | null = null;
+  private cameraRecoveryWaits = 0;
   private pendingAnswer: { callId: string; until: number } | null = null;
   private readonly pendingDeclines = new Map<string, number>();
   private preparingPeerId: string | null = null;
@@ -1008,18 +1017,33 @@ export class CallController {
     session.shareAudio = null;
     session.peerSession = null;
     let released = false;
+    const early = bufferHandoverEvents();
+    session.handover = early.events;
+    const listen = (events: HandoverEvents) => {
+      if (!released) {
+        session.handover = events;
+        early.replay(events);
+      }
+    };
     const release = () => {
       if (released) {
         return;
       }
       released = true;
+      session.handover = undefined;
       peerSession?.close();
       voice?.close();
       shareAudio?.stop();
       this.deps.stopMedia(media?.stream ?? null);
       this.deps.stopMedia(screen);
     };
-    return { callId, kind, peerId, media, screen, peerSession, remoteStream: this.snapshot.remoteStream, release };
+    const { remoteStream, remoteScreenStream, remoteScreenOn } = this.snapshot;
+    return { callId, kind, peerId, media, screen, peerSession, remoteStream, remoteScreen: remoteScreenStream, remoteScreenInfo: remoteScreenOn ? this.describeRemoteScreen() : null, listen, release };
+  }
+
+  private describeRemoteScreen(): ScreenInfo {
+    const { remoteScreenSurface, remoteScreenLabel, remoteScreenAudio, remoteScreenMovie, remoteScreenPaused } = this.snapshot;
+    return { surface: remoteScreenSurface ?? 'unknown', label: remoteScreenLabel, audio: remoteScreenAudio, movie: remoteScreenMovie, paused: remoteScreenPaused };
   }
 
   dismissNotice(): void {
@@ -1352,7 +1376,7 @@ export class CallController {
     });
   }
 
-  private async swapCamera(): Promise<void> {
+  private async swapCamera(recovering = false): Promise<void> {
     const session = this.session;
     const peer = session?.peerSession;
     if (!session?.media || !peer || !this.isConnected() || !this.snapshot.cameraOn) {
@@ -1362,6 +1386,13 @@ export class CallController {
     const stream = session.media.stream;
     const previous = stream.getVideoTracks();
     let track = await this.deps.acquireCamera().catch(() => null);
+    const stalled = previous[0];
+    if (!track && recovering && stalled && previous.every((old) => old.readyState === 'live') && this.cameraRecoveryWaits < MAX_CAMERA_RECOVERY_WAITS) {
+      this.cameraRecoveryWaits += 1;
+      this.scheduleCameraCheck(session, stalled);
+      return;
+    }
+    this.cameraRecoveryWaits = 0;
     if (!track && this.session === session) {
       for (const old of previous) {
         old.stop();
@@ -1427,7 +1458,7 @@ export class CallController {
         }
       });
       track.addEventListener('mute', () => this.scheduleCameraCheck(session, track));
-      track.addEventListener('unmute', () => this.clearCameraMuteTimer());
+      track.addEventListener('unmute', () => this.cameraRecovered());
     }
   }
 
@@ -1440,13 +1471,18 @@ export class CallController {
     this.cameraMuteTimer = setTimeout(() => {
       this.cameraMuteTimer = null;
       if (track.muted && !this.pageHidden() && this.isLiveCamera(session, track)) {
-        void this.queueDeviceChange(() => (track.muted && this.isLiveCamera(session, track) ? this.swapCamera() : Promise.resolve()));
+        void this.queueDeviceChange(() => (track.muted && this.isLiveCamera(session, track) ? this.swapCamera(true) : Promise.resolve()));
       }
     }, CAMERA_MUTE_GRACE_MS);
   }
 
   private clearCameraMuteTimer(): void {
     this.cameraMuteTimer = cancelTimeout(this.cameraMuteTimer);
+  }
+
+  private cameraRecovered(): void {
+    this.cameraRecoveryWaits = 0;
+    this.clearCameraMuteTimer();
   }
 
   private async installAudioInput(session: Session, track: MediaStreamTrack): Promise<void> {
@@ -2305,6 +2341,7 @@ export class CallController {
         }
       },
       onConnection: (status) => {
+        session.handover?.onConnection(status);
         this.machine.dispatch({ type: 'media', callId: session.callId, status, at: this.deps.now() });
         if (status === 'interrupted' && this.session === session) {
           this.probeSocket();
@@ -2313,18 +2350,26 @@ export class CallController {
           this.update({ canShareScreen: session.peerSession.canShareScreen() });
         }
       },
-      onFatal: (detail) => this.machine.dispatch({ type: 'failure', callId: session.callId, detail }),
+      onFatal: (detail) => {
+        session.handover?.onFatal(detail);
+        this.machine.dispatch({ type: 'failure', callId: session.callId, detail });
+      },
       onRemoteStream: (stream) => {
+        session.handover?.onRemoteStream(stream);
         if (this.session === session) {
           this.update({ remoteStream: stream });
         }
       },
       onRemoteScreen: (stream) => {
+        session.handover?.onRemoteScreen(stream);
         if (this.session === session) {
           this.update({ remoteScreenStream: stream });
         }
       },
-      onControl: (message) => this.handleControl(session, message),
+      onControl: (message) => {
+        session.handover?.onControl(message);
+        this.handleControl(session, message);
+      },
       onDegrade: (step) => this.handleDegrade(session, step),
       onRestart: (reason) => {
         if (this.session === session) {
@@ -2567,7 +2612,7 @@ export class CallController {
     const sharing = this.snapshot.remoteScreenOn && !this.snapshot.remoteScreenPaused;
     const shareTrackId = sharing ? (this.snapshot.remoteScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
     const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, hidden: this.pageHidden() }, this.deps.now());
-    void peer.setLoadLevel?.(verdict.level).catch(() => undefined);
+    void peer.setLoadLevel?.(verdict.level, verdict.shareLevel).catch(() => undefined);
     if (this.voice && verdict.light !== this.voiceLight) {
       this.voiceLight = verdict.light;
       this.voice.setLight(verdict.light);
@@ -2705,7 +2750,7 @@ export class CallController {
   private teardown(state: CallState): void {
     const session = this.session;
     this.session = null;
-    this.clearCameraMuteTimer();
+    this.cameraRecovered();
     this.stopHeartbeat();
     this.stopStats();
     this.clearSocketProbe();

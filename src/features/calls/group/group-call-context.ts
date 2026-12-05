@@ -18,6 +18,10 @@ export interface GroupCallApi {
   toggleMute: () => void;
   toggleCamera: () => void;
   toggleScreen: () => void;
+  setMovieMode: (movie: boolean) => void;
+  canFlipCamera: boolean;
+  flipCamera: () => void;
+  changeScreenSource: () => void;
   setPreferredLayer: (userId: string, layer: SimulcastLayer) => void;
   dismiss: () => void;
   inviteTarget: GroupInviteTarget | null;
@@ -41,6 +45,10 @@ const NOOP_API: GroupCallApi = {
   toggleMute: () => undefined,
   toggleCamera: () => undefined,
   toggleScreen: () => undefined,
+  setMovieMode: () => undefined,
+  canFlipCamera: false,
+  flipCamera: () => undefined,
+  changeScreenSource: () => undefined,
   setPreferredLayer: () => undefined,
   dismiss: () => undefined,
   inviteTarget: null,

@@ -9,6 +9,7 @@ import type {
   GroupDegradeWire,
   GroupTopologyWire,
 } from '@lib/socket/socket-events';
+import { SFU_TRACK_KINDS } from '../api/sfu-api';
 import { readGroupMediaState, type GroupMediaState } from '../lib/media-state';
 
 const MAX_PARTICIPANTS = 8;
@@ -61,14 +62,12 @@ function isEpoch(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-const SOURCE_KINDS = ['audio', 'camera', 'screen'] as const;
-
 function readSources(value: unknown): GroupCallSfuSourcesWire | null {
   if (!isRecord(value)) {
     return null;
   }
   const sources: GroupCallSfuSourcesWire = {};
-  for (const kind of SOURCE_KINDS) {
+  for (const kind of SFU_TRACK_KINDS) {
     const source = value[kind];
     if (isId(source)) {
       sources[kind] = source;

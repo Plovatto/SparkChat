@@ -67,7 +67,8 @@ export function GroupInvitePicker() {
       trigger?.focus({ preventScroll: true });
     };
   }, [inviteOpen]);
-  const { candidates, invites, inviteError } = group.snapshot;
+  const { candidates, invites, inviteError, inviteErrors } = group.snapshot;
+  const bannerError = inviteError && Object.keys(inviteErrors).length === 0 ? inviteError : null;
 
   const people = useMemo(
     () => (candidates?.userIds ?? []).map((userId) => ({ userId, display: call.peerDisplay(userId) })),
@@ -108,9 +109,9 @@ export function GroupInvitePicker() {
       bodyStyle={{ padding: 0, scrollbarGutter: 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}
     >
       <div className="sc-group-invite">
-        {inviteError && (
+        {bannerError && (
           <p role="alert" className="sc-group-invite__error">
-            {translateErrorPayload({ code: inviteError }, 'calls.group.invite.failed')}
+            {translateErrorPayload({ code: bannerError }, 'calls.group.invite.failed')}
           </p>
         )}
 
@@ -155,14 +156,19 @@ export function GroupInvitePicker() {
             {visible.map(({ userId, display }, index) => {
               const name = display?.name ?? '';
               const outcome: GroupCallInviteOutcomeWire | undefined = invites[userId];
+              const error = inviteErrors[userId];
               return (
                 <li key={userId} className="sc-group-invite__row sc-group-invite-enter" data-outcome={outcome} style={staggerStyle(Math.min(index, MAX_STAGGERED_ROWS))}>
                   <Avatar userId={userId} avatarIndex={display?.avatar} tone="soft" size={40} iconSize={18} />
                   <div className="sc-group-invite__text">
                     <span className="sc-group-invite__name">{name}</span>
-                    {(outcome === 'declined' || outcome === 'expired') && (
+                    {error ? (
+                      <span role="alert" className="sc-group-invite__detail sc-group-invite__detail--error">
+                        {translateErrorPayload({ code: error }, 'calls.group.invite.failed')}
+                      </span>
+                    ) : (outcome === 'declined' || outcome === 'expired') ? (
                       <span className="sc-group-invite__detail">{t(`calls.group.invite.outcome.${outcome}`)}</span>
-                    )}
+                    ) : undefined}
                   </div>
                   <InviteAction outcome={outcome} name={name} onInvite={() => group.invite(userId)} />
                 </li>

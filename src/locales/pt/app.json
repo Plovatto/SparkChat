@@ -1018,6 +1018,8 @@
         "title": "Chamada em grupo",
         "joining": "Entrando…",
         "waitingKey": "Aguardando a chave de criptografia…",
+        "sfuFailed": "A conexão com o servidor de mídia falhou",
+        "flipCamera": "Virar câmera",
         "route": {
           "direct": "Conexão direta",
           "sfu": "Via servidor",
@@ -1075,7 +1077,8 @@
           "busy": "Você já está em uma chamada",
           "disabled": "Chamadas em grupo indisponíveis no momento",
           "unavailable": "Esta chamada não está mais disponível",
-          "full": "Esta chamada está cheia"
+          "full": "Esta chamada está cheia",
+          "screen-busy": "Alguém já está compartilhando a tela"
         }
       },
     "mute": "Silenciar microfone",

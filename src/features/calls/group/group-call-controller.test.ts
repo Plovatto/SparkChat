@@ -10,7 +10,7 @@ import type { GroupMediaState } from '../lib/media-state';
 import { CALL_OWNER_LOCK, createTabOwnership, type LockManagerLike } from '../lib/tab-ownership';
 import { GroupCallController, type GroupCallControllerDeps } from './group-call-controller';
 import type { GroupCallServerState } from './group-call-state';
-import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot } from './group-media-engine';
+import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot, ScreenShareResult } from './group-media-engine';
 
 vi.mock('@lib/e2ee/call-crypto', async (importOriginal) => ({
   ...(await importOriginal<typeof CallCryptoModule>()),
@@ -48,6 +48,7 @@ const EMPTY_MEDIA: GroupMediaSnapshot = {
   muted: false,
   cameraOn: true,
   screenSharing: false,
+  screenPaused: false,
   movieMode: false,
   route: null,
   remotes: [],
@@ -68,6 +69,7 @@ class FakeEngine implements GroupMediaEngine {
   readonly startInputs: Array<Parameters<GroupMediaEngine['start']>[0]> = [];
   startResult: () => Promise<void> = () => Promise.resolve();
   readonly deviceSwitches: string[] = [];
+  screenResult: ScreenShareResult = 'sharing';
   stops = 0;
   directRelayed: boolean | null = null;
   snapshot: GroupMediaSnapshot = { ...EMPTY_MEDIA };
@@ -112,9 +114,17 @@ class FakeEngine implements GroupMediaEngine {
     return Promise.resolve(true);
   }
 
-  setScreen(on: boolean): Promise<boolean> {
+  setScreen(on: boolean): Promise<ScreenShareResult> {
+    if (on && this.screenResult !== 'sharing') {
+      return Promise.resolve(this.screenResult);
+    }
     this.change({ screenSharing: on });
-    return Promise.resolve(true);
+    return Promise.resolve(on ? 'sharing' : 'stopped');
+  }
+
+  changeScreenSource(): Promise<ScreenShareResult> {
+    this.deviceSwitches.push('screen');
+    return Promise.resolve(this.screenResult);
   }
 
   setMovieMode(on: boolean): Promise<boolean> {
@@ -200,7 +210,7 @@ function fakeLocks(held: Set<string>): LockManagerLike {
 }
 
 function handedOver(): HandedOverCall {
-  return { callId: ONE_TO_ONE, kind: 'video', peerId: 'bob', media: null, screen: null, peerSession: null, remoteStream: null, release: vi.fn() };
+  return { callId: ONE_TO_ONE, kind: 'video', peerId: 'bob', media: null, screen: null, peerSession: null, remoteStream: null, remoteScreen: null, remoteScreenInfo: null, listen: vi.fn(), release: vi.fn() };
 }
 
 let socket: FakeSocket;
@@ -531,6 +541,38 @@ describe('incoming rings', () => {
     await ring(CALL_ID, -1);
     expect(c.getSnapshot().incoming).toEqual([]);
   });
+
+  it('rings again when the same call invites again after an earlier ring ended', async () => {
+    const c = build();
+    await ring(CALL_ID, 45_000);
+    c.decline(CALL_ID);
+    vi.advanceTimersByTime(1_000);
+    await ring(CALL_ID, 45_000);
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    vi.advanceTimersByTime(1_000);
+    await ring(CALL_ID, 45_000);
+    expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
+  });
+
+  it('ignores a late copy of a ring that already ended', async () => {
+    const c = build();
+    const ringExpiresAt = new Date(Date.now() + 45_000).toISOString();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt });
+    await flush();
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt });
+    await flush();
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
+
+  it('drops a ring whose end arrives while the invite is still being checked', async () => {
+    const c = build();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt: new Date(Date.now() + 45_000).toISOString() });
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    await flush();
+    expect(c.getSnapshot().incoming).toEqual([]);
+  });
 });
 
 describe('invites and availability', () => {
@@ -553,6 +595,15 @@ describe('invites and availability', () => {
     expect(c.getSnapshot().invites).toEqual({ carol: 'declined' });
     c.clearInvites();
     expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: {} });
+  });
+
+  it('keeps invite outcomes when the picker closes and drops only the candidates and errors', () => {
+    const c = build();
+    c.requestCandidates(CALL_ID);
+    socket.serverEmit('group-call:candidates-result', { callId: CALL_ID, userIds: ['carol'] });
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'carol', outcome: 'ringing' });
+    c.closeInvitePicker();
+    expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: { carol: 'ringing' }, inviteError: null, inviteErrors: {} });
   });
 
   it('does not invite someone whose key cannot be verified and reports server refusals', async () => {
@@ -656,6 +707,18 @@ describe('heartbeat', () => {
     await c.switchCamera();
     expect(engine().deviceSwitches).toEqual(['microphone', 'camera']);
     expect(socket.emitted('group-call:heartbeat').at(-1)).toMatchObject({ media: { camera: false } });
+  });
+
+  it('returns the screen share outcome and shows a notice when someone else already shares', async () => {
+    const c = await active();
+    expect(await c.setScreen(true)).toBe('sharing');
+    expect(await c.setScreen(false)).toBe('stopped');
+
+    engine().screenResult = 'busy';
+    expect(await c.setScreen(true)).toBe('busy');
+    expect(c.getSnapshot().notice).toEqual({ kind: 'screen-busy' });
+    expect(await c.changeScreenSource()).toBe('busy');
+    expect(engine().deviceSwitches).toEqual(['screen']);
   });
 
   it('skips heartbeats while the socket is down', async () => {
@@ -840,12 +903,21 @@ describe('endings', () => {
     ['no state', null],
     ['an unreadable state', { callId: CALL_ID }],
     ['another call', { ...STATE_SFU, callId: OTHER_CALL_ID }],
-  ])('ends as connection lost when the server answers with %s', async (_label, payload) => {
+  ])('ends as connection lost and leaves when the server answers a resync with %s', async (_label, payload) => {
     const c = await active();
+    socket.serverEmit('connect', undefined);
     socket.serverEmit('group-call:state', payload);
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', endReason: 'connection-lost', notice: { kind: 'connection-lost' } });
-    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
     expect(engine().stopped).toBe(true);
+  });
+
+  it('ignores an empty state that answers a sync sent before this call started', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:state', null);
+    expect(c.getSnapshot().phase).toBe('active');
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+    expect(engine().stopped).toBe(false);
   });
 
   it('is not ended by a late state of a call it already left', async () => {
@@ -925,6 +997,108 @@ describe('reconnect', () => {
     expect(socket.connects).toBe(1);
   });
 
+  it('reports its media again once the server answers the sync after a reconnect', async () => {
+    await active();
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
+    socket.serverEmit('user:registered', {});
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
+    socket.serverEmit('group-call:state', { ...STATE_SFU, epoch: 2 });
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(2);
+    socket.serverEmit('group-call:state', { ...STATE_SFU, epoch: 3 });
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(2);
+  });
+
+  it('asks for its call once registered and rejoins a call the server resumed for this tab', async () => {
+    const c = build();
+    socket.serverEmit('user:registered', {});
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }]);
+
+    socket.serverEmit('group-call:state', { ...STATE_SFU, resumable: true });
+    await flush();
+
+    expect(engine().startInputs).toEqual([{ callId: CALL_ID, selfId: 'alice', kind: 'video', handover: null }]);
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }, { device: DEVICE }]);
+    expect(tabs.held).toBe(true);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', callId: CALL_ID, roomId: 'room-1' });
+    expect(socket.emitted('group-call:heartbeat')).toHaveLength(1);
+  });
+
+  it('never rejoins a call that is not resumable, that it left or that it already tried', async () => {
+    const c = build();
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(engines).toEqual([]);
+
+    await c.join(OTHER_CALL_ID);
+    c.leave();
+    socket.serverEmit('group-call:state', { ...STATE_SFU, callId: OTHER_CALL_ID, resumable: true });
+    socket.serverEmit('group-call:state', { ...STATE_SFU, resumable: true, participants: [{ userId: 'bob', joinedAt: NOW_ISO, live: true }] });
+    await flush();
+    expect(engines).toHaveLength(1);
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: OTHER_CALL_ID }, { callId: OTHER_CALL_ID }]);
+  });
+
+  it('rejoins after a reload whose socket authenticated before the controller started listening', async () => {
+    build({ isSocketReady: () => true });
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }]);
+
+    socket.serverEmit('group-call:state', { ...STATE_SFU, resumable: true });
+    await flush();
+
+    expect(engine().startInputs).toEqual([{ callId: CALL_ID, selfId: 'alice', kind: 'video', handover: null }]);
+  });
+
+  it('waits for the authentication when the socket is connected but not signed in yet', async () => {
+    build({ isSocketReady: () => false });
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([]);
+    socket.serverEmit('user:resumed', {});
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([{ device: DEVICE }]);
+  });
+
+  it('asks without its device so the server keeps the call where it is when another tab holds a call', async () => {
+    tabs.isCallHeldByOtherTab = () => Promise.resolve(true);
+    build();
+    socket.serverEmit('user:registered', {});
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([{}]);
+  });
+
+  it('asks without its device while a one to one call is live or the browser cannot host the call', async () => {
+    build({ isOneToOneLive: () => true });
+    socket.serverEmit('user:registered', {});
+    await flush();
+    build({ support: () => ({ supported: false, issue: 'no-frame-transform' }) });
+    socket.serverEmit('user:registered', {});
+    await flush();
+    expect(socket.emitted('group-call:sync')).toEqual([{}, {}, {}]);
+  });
+
+  it('leaves a call the server rebound to this tab when the tab will not take it back', async () => {
+    let live = false;
+    build({ isOneToOneLive: () => live });
+    live = true;
+    socket.serverEmit('group-call:state', { ...STATE_SFU, resumable: true });
+    await flush();
+    expect(engines).toEqual([]);
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
+  });
+
+  it('waits for group calls to be enabled before rejoining', async () => {
+    build({}, { enabled: false });
+    socket.serverEmit('group-call:state', { ...STATE_SFU, resumable: true });
+    await flush();
+    expect(engines).toEqual([]);
+
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: true });
+    await flush();
+    expect(engine().startInputs.at(-1)).toMatchObject({ callId: CALL_ID });
+  });
+
   it('does nothing on resume without a call', () => {
     build();
     socket.reconnect();
@@ -957,8 +1131,45 @@ describe('socket errors', () => {
 
   it.each(['group-call:start', 'group-call:join'])('reports any other refusal of %s with its code', async (event) => {
     const c = await joined();
-    fail(event, 'call.alreadyInCall');
-    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error', code: 'call.alreadyInCall' } });
+    fail(event, 'groupCall.invalidState');
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error', code: 'groupCall.invalidState' } });
+  });
+
+  it('shows busy instead of a server error when the join is refused because the user is in another call', async () => {
+    const c = await joined();
+    fail('group-call:join', 'call.alreadyInCall');
+    expect(socket.emitted('group-call:sync').at(-1)).toEqual({});
+    expect(c.getSnapshot().phase).toBe('joining');
+
+    socket.serverEmit('group-call:state', { ...STATE_SFU, callId: OTHER_CALL_ID });
+
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'busy' } });
+    expect(engine().stopped).toBe(true);
+  });
+
+  it('takes its place back when the refused join is for the call the user is already in', async () => {
+    const c = await joined();
+    fail('group-call:join', 'call.alreadyInCall');
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(socket.emitted('group-call:join')).toEqual([
+      { callId: CALL_ID, device: DEVICE },
+      { callId: CALL_ID, device: DEVICE },
+    ]);
+    expect(c.getSnapshot().phase).toBe('joining');
+
+    socket.serverEmit('group-call:state', STATE_SFU);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', notice: null });
+
+    fail('group-call:join', 'call.alreadyInCall');
+    expect(c.getSnapshot().phase).toBe('active');
+  });
+
+  it('shows busy when the join is refused again after taking its place back', async () => {
+    const c = await joined();
+    fail('group-call:join', 'call.alreadyInCall');
+    socket.serverEmit('group-call:state', STATE_SFU);
+    fail('group-call:join', 'call.alreadyInCall');
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'busy' } });
   });
 
   it('joins the ongoing room call when starting one is refused because the room is busy', async () => {

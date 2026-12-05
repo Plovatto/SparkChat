@@ -7,11 +7,13 @@ export interface LoadStatsSample {
 
 export interface LoadReading {
   cpuRatio: number;
+  playoutRatio: number;
   sample: LoadStatsSample;
 }
 
 export interface LoadSample {
   cpuRatio: number;
+  playoutRatio?: number;
   pressure: PressureState | null;
   hidden?: boolean;
 }
@@ -29,6 +31,7 @@ export const LOAD_HOT_TICKS = 2;
 export const LOAD_RECOVER_MS = 20_000;
 export const MAX_LOAD_LEVEL: LoadLevel = 3;
 export const PLAYOUT_GLITCH_HOT_RATIO = 0.02;
+export const PLAYOUT_GLITCH_COOL_RATIO = 0.01;
 
 function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -59,6 +62,7 @@ function shareSince(before: { cpu: number; total: number } | undefined, totals: 
 export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | null): LoadReading {
   const durations: LoadStatsSample['durations'] = {};
   let cpuRatio = 0;
+  let playoutRatio = 0;
   report.forEach((entry: Record<string, unknown>) => {
     if (entry.type === 'outbound-rtp' && entry.kind === 'video') {
       const key = typeof entry.mid === 'string' ? entry.mid : typeof entry.id === 'string' ? entry.id : '';
@@ -78,18 +82,18 @@ export function readLoad(report: RTCStatsReport, previous: LoadStatsSample | nul
       }
       const key = `playout:${typeof entry.id === 'string' ? entry.id : ''}`;
       durations[key] = totals;
-      cpuRatio = Math.max(cpuRatio, Math.min(1, (shareSince(previous?.durations[key], totals) * LOAD_HOT_RATIO) / PLAYOUT_GLITCH_HOT_RATIO));
+      playoutRatio = Math.max(playoutRatio, shareSince(previous?.durations[key], totals));
     }
   });
-  return { cpuRatio, sample: { durations } };
+  return { cpuRatio, playoutRatio, sample: { durations } };
 }
 
 function isHot(sample: LoadSample): boolean {
-  return sample.cpuRatio >= LOAD_HOT_RATIO || sample.pressure === 'serious' || sample.pressure === 'critical';
+  return sample.cpuRatio >= LOAD_HOT_RATIO || (sample.playoutRatio ?? 0) >= PLAYOUT_GLITCH_HOT_RATIO || sample.pressure === 'serious' || sample.pressure === 'critical';
 }
 
 function isCool(sample: LoadSample): boolean {
-  return sample.cpuRatio < LOAD_COOL_RATIO && sample.pressure !== 'serious' && sample.pressure !== 'critical';
+  return sample.cpuRatio < LOAD_COOL_RATIO && (sample.playoutRatio ?? 0) < PLAYOUT_GLITCH_COOL_RATIO && sample.pressure !== 'serious' && sample.pressure !== 'critical';
 }
 
 export function nextLoad(state: LoadState, sample: LoadSample, now: number): LoadState {
@@ -256,12 +260,14 @@ export interface LoadContext {
 
 export interface LoadVerdict {
   level: LoadLevel;
+  shareLevel: LoadLevel;
   light: boolean;
   keyFrame: boolean;
 }
 
 export class LoadAdapter {
   private load: LoadState = LOAD_CALM;
+  private encoder: LoadState = LOAD_CALM;
   private sample: LoadStatsSample | null = null;
   private strain: StrainState = STRAIN_CALM;
   private freeze: FreezeState = FREEZE_IDLE;
@@ -270,10 +276,11 @@ export class LoadAdapter {
     const reading = readLoad(report, this.sample);
     this.sample = reading.sample;
     const hidden = context.hidden ?? false;
-    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, pressure: context.pressure, hidden }, now);
+    this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, playoutRatio: reading.playoutRatio, pressure: context.pressure, hidden }, now);
+    this.encoder = nextLoad(this.encoder, { cpuRatio: reading.cpuRatio, pressure: null, hidden }, now);
     this.strain = nextStrain(this.strain, { pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };
-    return { level: this.load.level, light: this.strain.light, keyFrame: freeze.request };
+    return { level: this.load.level, shareLevel: this.encoder.level, light: this.strain.light, keyFrame: freeze.request };
   }
 }

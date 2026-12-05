@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { isAssistantRoom } from '@features/chat/utils/assistant';
 import type { RoomSummary } from '@lib/socket';
+import { devicePrefs } from '../lib/call-settings';
+import { isMobileDevice } from '../lib/media-devices';
 import { EMPTY_GROUP_SNAPSHOT, type GroupCallController, type GroupInviteTarget } from './group-call-controller';
 import { isGroupCallRoom, MAX_GROUP_CALL_PARTICIPANTS, type GroupCallApi } from './group-call-context';
 
 const noopSubscribe = () => () => undefined;
 const emptySnapshot = () => EMPTY_GROUP_SNAPSHOT;
+
+function flipByPreference(controller: GroupCallController, stream: MediaStream | null): Promise<void> {
+  const current = stream?.getVideoTracks()[0]?.getSettings?.().facingMode ?? devicePrefs.get().facing;
+  devicePrefs.set({ facing: current === 'environment' ? 'user' : 'environment', videoInput: '' });
+  return controller.switchCamera();
+}
 
 interface Options {
   controller: GroupCallController | null;
@@ -28,8 +36,14 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
   }, [inGroup, phase, origin, callId, kind, participants.length, groupsEnabled, available, supported, oneToOneTarget]);
   const closeInvite = useCallback(() => {
     setInviteOpen(false);
-    controller?.clearInvites();
+    controller?.closeInvitePicker();
   }, [controller]);
+  const inAnyCall = inGroup || phase === 'joining' || oneToOneTarget !== null;
+  useEffect(() => {
+    if (!inAnyCall) {
+      controller?.clearInvites();
+    }
+  }, [inAnyCall, controller]);
   useEffect(() => {
     if (inviteOpen && !inviteTarget) {
       closeInvite();
@@ -62,6 +76,14 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
       toggleMute: () => controller?.setMuted(!media.muted),
       toggleCamera: () => void controller?.setCamera(!media.cameraOn),
       toggleScreen: () => void controller?.setScreen(!media.screenSharing),
+      setMovieMode: (movie) => void controller?.setMovieMode(movie),
+      canFlipCamera: isMobileDevice(),
+      flipCamera: () => {
+        if (controller) {
+          void flipByPreference(controller, media.localStream);
+        }
+      },
+      changeScreenSource: () => void controller?.changeScreenSource(),
       setPreferredLayer: (userId, layer) => controller?.setPreferredLayer(userId, layer),
       dismiss: () => controller?.dismiss(),
       inviteTarget,

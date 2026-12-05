@@ -2248,6 +2248,30 @@ describe('voice leveling', () => {
     expect(stopped).toBeGreaterThan(0);
   });
 
+  it('steps the camera down for glitching audio playout and system pressure but keeps the screen share level', async () => {
+    const media = micMedia();
+    const w = await world({
+      alice: {
+        acquireMedia: () => Promise.resolve({ stream: media.stream, cameraFailed: false }),
+        createVoiceLeveler: () => fakeLeveler(true),
+        watchPressure: () => ({ current: () => 'critical', stop: () => undefined }),
+      },
+    });
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    let synthesized = 0;
+    let total = 10;
+    for (let index = 0; index < 8; index += 1) {
+      synthesized += index === 0 ? 0 : 0.2;
+      total += 2;
+      peer.statsReport = new Map([['playout', { type: 'media-playout', kind: 'audio', synthesizedSamplesDuration: synthesized, totalSamplesDuration: total }]]);
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(peer.loadLevels.at(-1)).toBeGreaterThan(0);
+    expect(peer.shareLoadLevels.filter((level) => level > 0)).toEqual([]);
+  });
+
   it('does not lower quality from the cpu limitation the encoder reports while the page is hidden', async () => {
     const levelers: FakeLeveler[] = [];
     const media = micMedia();
@@ -2642,6 +2666,36 @@ describe('live device switching', () => {
 
     expect(call.log).toEqual([]);
     expect(call.media.tracks).toContain(call.camera);
+  });
+
+  it('keeps a live camera that stays muted while screen capture starts when no second camera can be opened', async () => {
+    const call = await cameraCall({ cameras: [null, null] });
+
+    call.camera.muted = true;
+    call.camera.fire('mute');
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(call.log).toEqual(['acquire camera']);
+    expect(call.camera.readyState).toBe('live');
+    expect(call.media.tracks).toContain(call.camera);
+    expect(call.w.a.controller.getSnapshot()).toMatchObject({ cameraOn: true, cameraFailed: false });
+  });
+
+  it('retries a stalled camera a few times and then reopens it instead of keeping it frozen', async () => {
+    const call = await cameraCall({ cameras: [null, null, null, null] });
+
+    call.camera.muted = true;
+    call.camera.fire('mute');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(call.log).toEqual(['acquire camera', 'acquire camera']);
+    expect(call.camera.readyState).toBe('live');
+
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(call.camera.readyState).toBe('ended');
+    expect(call.log).toEqual(['acquire camera', 'acquire camera', 'acquire camera', 'stop cam-a', 'acquire camera', 'stop cam-a', 'send video none']);
+    expect(call.w.a.controller.getSnapshot()).toMatchObject({ cameraOn: false, cameraFailed: true });
   });
 
   it('drops a device change camera when the camera was toggled while it was opening', async () => {
@@ -3740,6 +3794,45 @@ describe('group capability and hand-over', () => {
     expect(media.stopped).toEqual([media.camera.stream, media.share.stream]);
     expect(media.shareAudio.stops).toBe(1);
     expect(media.leveler.closed).toBe(1);
+  });
+
+  it('hands over the remote share with its state', async () => {
+    const { w, peer, callId } = await sharingCall();
+    const remoteScreen = { id: 'remote-screen' } as unknown as MediaStream;
+    peer.options.onRemoteScreen(remoteScreen);
+    peer.options.onControl({ t: 'screen', on: true, surface: 'browser', label: 'Docs', audio: true, paused: true });
+
+    const handed = w.a.controller.handOverToGroup(callId)!;
+
+    expect(handed.remoteScreen).toBe(remoteScreen);
+    expect(handed.remoteScreenInfo).toEqual({ surface: 'browser', label: 'Docs', audio: true, movie: false, paused: true });
+  });
+
+  it('forwards the detached link events to the group until release', async () => {
+    const { w, peer, callId } = await sharingCall();
+    const handed = w.a.controller.handOverToGroup(callId)!;
+    const events = { onConnection: vi.fn(), onFatal: vi.fn(), onRemoteStream: vi.fn(), onRemoteScreen: vi.fn(), onControl: vi.fn() };
+    const remoteScreen = { id: 'late-screen' } as unknown as MediaStream;
+
+    handed.listen(events);
+    peer.options.onConnection('interrupted');
+    peer.options.onRemoteScreen(remoteScreen);
+    peer.options.onControl({ t: 'screen', on: true });
+    peer.options.onFatal('dead');
+
+    expect(events.onConnection).toHaveBeenCalledWith('interrupted');
+    expect(events.onRemoteScreen).toHaveBeenCalledWith(remoteScreen);
+    expect(events.onControl).toHaveBeenCalledWith({ t: 'screen', on: true });
+    expect(events.onFatal).toHaveBeenCalledWith('dead');
+    expect(w.a.controller.getSnapshot().state.phase).toBe('idle');
+    expect(w.a.controller.getSnapshot().remoteScreenStream).not.toBe(remoteScreen);
+
+    handed.release();
+    peer.options.onFatal('late');
+    handed.listen(events);
+    peer.options.onFatal('later');
+
+    expect(events.onFatal).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the handed-over media alone when the controller is disposed', async () => {

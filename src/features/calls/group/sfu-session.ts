@@ -1,7 +1,7 @@
 import { ApiError, toApiError } from '@lib/api/api-error';
-import type { SfuApi, SfuNegotiation, SfuTrackKind, SimulcastLayer } from '../api/sfu-api';
+import { carriesAudio, SFU_TRACK_KINDS, type SfuApi, type SfuNegotiation, type SfuTrackKind, type SimulcastLayer } from '../api/sfu-api';
 import { FALLBACK_STUN } from '../lib/call-controller';
-import { receiverCodecCapabilities, screenEncoding, senderParameters, setTunedLocalDescription } from '../lib/peer-session';
+import { receiverCodecCapabilities, SCREEN_AUDIO_MAX_BITRATE, screenEncoding, senderParameters, setTunedLocalDescription } from '../lib/peer-session';
 import type { FrameMediaKind } from './frame-cipher';
 import type { FrameCrypto } from './frame-crypto';
 import type { OpenPull, PullItem, PullKey } from './pull-planner';
@@ -50,14 +50,12 @@ type HeaderExtensionControls = {
 export const SFU_DISCONNECTED_GRACE_MS = 7_000;
 
 const AUDIO_LEVEL_URI = 'urn:ietf:params:rtp-hdrext:ssrc-audio-level';
-const REPUBLISH_ORDER: readonly SfuTrackKind[] = ['audio', 'camera', 'screen'];
-
 function sfuFailed(): ApiError {
   return toApiError({ code: 'groupCall.sfuFailed' }, 'calls.notice.server-error');
 }
 
 function mediaKind(kind: SfuTrackKind): FrameMediaKind {
-  return kind === 'audio' ? 'audio' : 'video';
+  return carriesAudio(kind) ? 'audio' : 'video';
 }
 
 function screenCap() {
@@ -67,6 +65,9 @@ function screenCap() {
 function sendEncodings(kind: SfuTrackKind, camera: CameraEncoding[] | undefined): RTCRtpEncodingParameters[] {
   if (kind === 'audio') {
     return [{ ...AUDIO_SENDER_CAP }];
+  }
+  if (kind === 'screenAudio') {
+    return [{ maxBitrate: SCREEN_AUDIO_MAX_BITRATE, priority: SCREEN_PRIORITY }];
   }
   if (kind === 'screen') {
     const { maxBitrate, scaleResolutionDownBy, priority } = screenCap();
@@ -355,7 +356,7 @@ export class SfuSession {
 
   private async republish(connection: RTCPeerConnection): Promise<void> {
     let rejected = false;
-    for (const kind of REPUBLISH_ORDER) {
+    for (const kind of SFU_TRACK_KINDS) {
       const publication = this.published.get(kind);
       if (publication && !(await this.negotiatePublication(connection, kind, publication))) {
         rejected = true;

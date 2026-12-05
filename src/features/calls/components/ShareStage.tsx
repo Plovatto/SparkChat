@@ -1,34 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuExternalLink, LuEyeOff, LuMaximize, LuMicOff, LuMinimize, LuPanelRightClose, LuPanelRightOpen, LuPictureInPicture2, LuScreenShare, LuUser } from 'react-icons/lu';
+import { LuExternalLink, LuMaximize, LuMicOff, LuMinimize, LuPanelRightClose, LuPanelRightOpen, LuPictureInPicture2, LuScreenShare, LuUser } from 'react-icons/lu';
 import { AVATAR_ICON_COLOR, type AVATARS } from '@features/auth/constants/avatars';
 import { mirrorSelfView } from '../lib/self-view';
 import { OverlayVisibility, resolveFocus, stripItems, type StageItem } from '../lib/stage-focus';
-import { useStreamOn } from './call-hooks';
-import { useFrozenFrame } from './use-frozen-frame';
-import '../styles/call-stage.css';
-
-interface StreamVideoProps {
-  stream: MediaStream | null;
-  mirror?: boolean;
-  fit?: 'contain';
-  videoRef?: RefObject<HTMLVideoElement | null>;
-  label?: string;
-  holdFrame?: { paused: boolean };
-}
-
-function StreamVideo({ stream, mirror = false, fit = 'contain', videoRef, label, holdFrame }: StreamVideoProps) {
-  const ownRef = useRef<HTMLVideoElement>(null);
-  const ref = videoRef ?? ownRef;
-  useStreamOn(ref, stream);
-  const frame = useFrozenFrame(ref, stream, holdFrame !== undefined, holdFrame?.paused ?? false);
-  return (
-    <>
-      <video ref={ref} autoPlay playsInline muted aria-label={label} className="sc-stage-video" style={{ objectFit: fit, transform: mirror ? 'scaleX(-1)' : undefined }} />
-      {holdFrame && <canvas ref={frame.canvasRef} aria-hidden="true" className="sc-stage-video sc-stage-frozen" data-frozen={frame.frozen} style={{ objectFit: fit }} />}
-    </>
-  );
-}
+import { StageStream, StreamVideo } from './StageStream';
 
 function useVideoRatio(ref: RefObject<HTMLVideoElement | null>, stream: MediaStream | null): number | null {
   const [ratio, setRatio] = useState<number | null>(null);
@@ -115,36 +91,10 @@ export function ShareStage({ stream, local, title, detail, remote, self, myScree
   const personView = (person: Person, mirror: boolean, size: number) =>
     person.stream ? <StreamVideo stream={person.stream} mirror={mirror} /> : <Avatar person={person} size={size} />;
 
-  const streamView = () => {
-    if (local && previewHidden) {
-      return (
-        <div className="sc-stage-placeholder">
-          <span className="sc-stage-placeholder__icon">
-            <LuScreenShare size={30} aria-hidden="true" />
-          </span>
-          <span>{t('calls.share.banner')}</span>
-        </div>
-      );
-    }
-    return (
-      <>
-        <StreamVideo stream={stream} fit="contain" label={title} holdFrame={local ? undefined : { paused }} />
-        {paused && !local && (
-          <div className="sc-stage-paused" role="status">
-            <span className="sc-stage-placeholder__icon">
-              <LuEyeOff size={28} aria-hidden="true" />
-            </span>
-            <span>{t('calls.share.pausedViewer')}</span>
-          </div>
-        )}
-      </>
-    );
-  };
-
   const mainView = (): ReactNode => {
     switch (current) {
       case 'stream':
-        return streamView();
+        return <StageStream stream={stream} local={local} label={title} previewHidden={previewHidden} paused={paused} />;
       case 'remote':
         return personView(remote, false, 112);
       case 'self':

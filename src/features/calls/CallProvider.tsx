@@ -194,8 +194,6 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
     };
   }, [outputRunning, outputFallback]);
 
-  const localStreamRef = useRef<MediaStream | null>(null);
-  localStreamRef.current = snapshot.localStream;
   const mediaRunning = phase === 'active' || phase === 'reconnecting';
   const groupPhase = groupApi.snapshot.phase;
   const groupMedia = groupApi.snapshot.media;
@@ -256,7 +254,7 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
   }, [deviceTarget]);
 
   const rememberFacing = useCallback(() => {
-    const facing = localStreamRef.current?.getVideoTracks()[0]?.getSettings?.().facingMode;
+    const facing = deviceMediaRef.current.stream?.getVideoTracks()[0]?.getSettings?.().facingMode;
     if (facing === 'user' || facing === 'environment') {
       devicePrefs.set({ facing });
     }
@@ -311,10 +309,10 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
   const sharedTitle = snapshot.remoteScreenOn ? translate('calls.share.peerTitle', { name: sharedPeerName }) : translate('calls.share.yourScreen');
 
   useEffect(() => {
-    if (!snapshot.screenSharing) {
+    if (!snapshot.screenSharing && !groupMedia.screenSharing) {
       setSharePreviewHidden(false);
     }
-  }, [snapshot.screenSharing]);
+  }, [snapshot.screenSharing, groupMedia.screenSharing]);
 
   useEffect(() => {
     if (!sharedStream && streamWindow) {
@@ -323,16 +321,19 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
     }
   }, [sharedStream, streamWindow]);
 
-  const mediaSessionActive = phase === 'outgoing-ringing' || phase === 'connecting' || phase === 'active' || phase === 'reconnecting';
+  const oneToOneSession = phase === 'outgoing-ringing' || phase === 'connecting' || phase === 'active' || phase === 'reconnecting';
+  const groupSession = !oneToOneSession && groupApi.active;
+  const mediaSessionActive = oneToOneSession || groupApi.active;
   const anchorSupported = needsBackgroundAnchor();
   const reviveAnchor = useBackgroundAnchor(mediaSessionActive);
+  const sessionKind = groupSession ? groupApi.snapshot.kind : snapshot.state.kind;
   useCallMediaSession(mediaSessionActive, {
     onResume: anchorSupported ? reviveAnchor : undefined,
-    title: sharedPeerName || translate('calls.mediaSession.title'),
-    artist: translate(snapshot.state.kind === 'video' ? 'calls.mediaSession.video' : 'calls.mediaSession.voice'),
-    muted: snapshot.muted,
-    onHangup: () => controller?.hangup(),
-    onToggleMicrophone: () => controller?.toggleMute(),
+    title: (groupSession ? groupApi.roomTitle(groupApi.snapshot.roomId) || translate('calls.group.title') : sharedPeerName) || translate('calls.mediaSession.title'),
+    artist: translate(sessionKind === 'video' ? 'calls.mediaSession.video' : 'calls.mediaSession.voice'),
+    muted: groupSession ? groupMedia.muted : snapshot.muted,
+    onHangup: () => (groupSession ? groupApi.leave() : controller?.hangup()),
+    onToggleMicrophone: () => (groupSession ? groupApi.toggleMute() : controller?.toggleMute()),
   });
 
   const fullscreenStage = useCallback(() => {
@@ -359,6 +360,7 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
     }
   }, [fullscreenStage]);
 
+  const deviceOwner = groupApi.active ? groupController : controller;
   const api: CallApi = {
     movieMode: snapshot.movieMode,
     shareVolume: snapshot.shareVolume,
@@ -402,11 +404,11 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
     },
     changeAudioInput: (deviceId) => {
       devicePrefs.set({ audioInput: deviceId });
-      void controller?.switchMicrophone();
+      void deviceOwner?.switchMicrophone();
     },
     changeVideoInput: (deviceId) => {
       devicePrefs.set({ videoInput: deviceId });
-      void controller?.switchCamera().then(rememberFacing);
+      void deviceOwner?.switchCamera().then(rememberFacing);
     },
     changeAudioOutput: (deviceId) => {
       setOutputFallback(false);
@@ -414,7 +416,7 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
     },
     changeAudioProcessing: (patch: Partial<AudioProcessing>) => {
       setAudioProcessing(patch);
-      void controller?.switchMicrophone();
+      void deviceOwner?.switchMicrophone();
     },
     changeScreenSource: () => void controller?.changeScreenSource(),
     primePlayback,

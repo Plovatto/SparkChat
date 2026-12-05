@@ -51,7 +51,10 @@ function wantedPulls({ selfId, participants, screenOwner, preferred, forceLow }:
   const audio = present.map((participant) => ({ userId: participant.userId, kind: 'audio' as const, ...withSource(participant, 'audio') }));
   const screen = present
     .filter(({ userId }) => userId === screenOwner)
-    .map((participant) => ({ userId: participant.userId, kind: 'screen' as const, ...withSource(participant, 'screen') }));
+    .flatMap((participant) => [
+      { userId: participant.userId, kind: 'screen' as const, ...withSource(participant, 'screen') },
+      ...(participant.sources?.screenAudio === undefined ? [] : [{ userId: participant.userId, kind: 'screenAudio' as const, ...withSource(participant, 'screenAudio') }]),
+    ]);
   const cameras = present
     .filter((participant) => participant.media?.camera)
     .map((participant) => ({
@@ -73,8 +76,8 @@ function sourceChanged(open: OpenPull, target: PullItem): boolean {
 }
 
 function withinCapacity(candidates: PullItem[], held: PullKey[], others: number): PullItem[] {
-  const room = { audio: others, video: others + 1 };
-  const trackOf = (kind: SfuTrackKind) => (kind === 'audio' ? 'audio' : 'video');
+  const room = { audio: others, screenAudio: 1, video: others + 1 };
+  const trackOf = (kind: SfuTrackKind) => (kind === 'audio' || kind === 'screenAudio' ? kind : 'video');
   for (const { kind } of held) {
     room[trackOf(kind)] -= 1;
   }

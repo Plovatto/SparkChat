@@ -78,6 +78,11 @@ describe('readGroupCallState', () => {
     expect(readGroupCallState(STATE)?.participants[0]).not.toHaveProperty('sources');
   });
 
+  it('keeps the screen audio source of a sharer', () => {
+    const sharing = { ...alice, sources: { screen: 'screen-a1', screenAudio: 'screen-audio-a1' } };
+    expect(readGroupCallState({ ...STATE, participants: [sharing] })?.participants[0]?.sources).toEqual({ screen: 'screen-a1', screenAudio: 'screen-audio-a1' });
+  });
+
   it('rejects states the server can never send', () => {
     expect(readGroupCallState({ ...STATE, participants: people(9) })).toBeNull();
     expect(readGroupCallState({ ...STATE, topology: 'mesh' })).toBeNull();

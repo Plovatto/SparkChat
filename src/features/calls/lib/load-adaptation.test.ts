@@ -4,11 +4,11 @@ import {
   FREEZE_AFTER_MS,
   LOAD_CALM,
   LoadAdapter,
-  LOAD_HOT_RATIO,
   LOAD_RECOVER_MS,
   nextFreeze,
   nextLoad,
   nextStrain,
+  PLAYOUT_GLITCH_COOL_RATIO,
   PLAYOUT_GLITCH_HOT_RATIO,
   readLoad,
   readShareFrames,
@@ -56,19 +56,18 @@ describe('readLoad', () => {
     expect(readLoad(report([entry]), null).cpuRatio).toBe(1);
   });
 
-  it('treats audio playout glitches as load on calls without video', () => {
+  it('reports the share of audio playout that was synthesized since the previous sample, apart from the encoder', () => {
     const first = readLoad(report([playout(0, 10)]), null);
-    expect(first.cpuRatio).toBe(0);
+    expect(first.playoutRatio).toBe(0);
     const hot = readLoad(report([playout(2 * PLAYOUT_GLITCH_HOT_RATIO, 12)]), first.sample);
-    expect(hot.cpuRatio).toBeCloseTo(LOAD_HOT_RATIO);
-    const worse = readLoad(report([playout(1, 14)]), hot.sample);
-    expect(worse.cpuRatio).toBe(1);
-    expect(readLoad(report([playout(1, 16)]), worse.sample).cpuRatio).toBe(0);
+    expect(hot.playoutRatio).toBeCloseTo(PLAYOUT_GLITCH_HOT_RATIO);
+    expect(hot.cpuRatio).toBe(0);
+    expect(readLoad(report([playout(2 * PLAYOUT_GLITCH_HOT_RATIO, 14)]), hot.sample).playoutRatio).toBe(0);
   });
 
   it('ignores playout stats without durations', () => {
     const first = readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), null);
-    expect(readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), first.sample).cpuRatio).toBe(0);
+    expect(readLoad(report([{ id: 'playout', type: 'media-playout', kind: 'audio' }]), first.sample).playoutRatio).toBe(0);
   });
 });
 
@@ -130,6 +129,24 @@ describe('nextLoad', () => {
       state = nextLoad(state, { ...hot, hidden: true }, tick * 2_000);
     }
     expect(state.level).toBe(0);
+  });
+
+  it('raises the level on glitching playout and recovers once glitches fall below the cool ratio', () => {
+    const glitching: LoadSample = { cpuRatio: 0, playoutRatio: PLAYOUT_GLITCH_HOT_RATIO, pressure: null };
+    let state = nextLoad(nextLoad(LOAD_CALM, glitching, 0), glitching, 2_000);
+    expect(state.level).toBe(1);
+    const mild: LoadSample = { cpuRatio: 0, playoutRatio: PLAYOUT_GLITCH_COOL_RATIO / 2, pressure: null };
+    state = nextLoad(state, mild, 4_000);
+    state = nextLoad(state, mild, 4_000 + LOAD_RECOVER_MS);
+    expect(state.level).toBe(0);
+  });
+
+  it('holds the level while playout glitches stay between the cool and hot ratios', () => {
+    const between: LoadSample = { cpuRatio: 0, playoutRatio: (PLAYOUT_GLITCH_COOL_RATIO + PLAYOUT_GLITCH_HOT_RATIO) / 2, pressure: null };
+    let state: LoadState = { ...LOAD_CALM, level: 1 };
+    state = nextLoad(state, between, 0);
+    state = nextLoad(state, between, LOAD_RECOVER_MS * 3);
+    expect(state).toMatchObject({ level: 1, hotTicks: 0 });
   });
 
   it('holds the level on a moderate sample', () => {
@@ -300,7 +317,7 @@ describe('LoadAdapter', () => {
   it('lowers video, lightens voice processing and recovers a frozen share from one stats report per tick', () => {
     const adapter = new LoadAdapter();
     const context = { pressure: null, shareTrackId: 'screen' };
-    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, light: false, keyFrame: false });
+    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, shareLevel: 0, light: false, keyFrame: false });
     expect(adapter.observe(tick(2, 12, 10, 150), context, 2_000).level).toBe(0);
     const third = adapter.observe(tick(4, 14, 10, 200), context, 4_000);
     expect(third.level).toBe(1);
@@ -309,6 +326,19 @@ describe('LoadAdapter', () => {
     const fifth = adapter.observe(tick(8, 18, 30, 300), context, 8_000);
     expect(fifth.level).toBe(2);
     expect(adapter.observe(tick(10, 20, 40, 350), context, 10_000).light).toBe(true);
+  });
+
+  it('lowers the share level only when the encoder itself is cpu limited, never for system pressure or playout glitches', () => {
+    const adapter = new LoadAdapter();
+    const pressured = { pressure: 'critical' as const, shareTrackId: null };
+    let verdict = adapter.observe(report([playout(0, 10), outbound('2', 0, 10)]), pressured, 0);
+    for (let index = 1; index <= 8; index += 1) {
+      verdict = adapter.observe(report([playout(index * 0.2, 10 + index * 2), outbound('2', 0, 10 + index * 2)]), pressured, index * 2_000);
+    }
+    expect(verdict.level).toBe(3);
+    expect(verdict.shareLevel).toBe(0);
+    adapter.observe(report([playout(1.6, 28), outbound('2', 2, 28)]), pressured, 18_000);
+    expect(adapter.observe(report([playout(1.6, 30), outbound('2', 4, 30)]), pressured, 20_000).shareLevel).toBe(1);
   });
 
   it('lightens voice processing on an audio-only call whose playout keeps glitching', () => {

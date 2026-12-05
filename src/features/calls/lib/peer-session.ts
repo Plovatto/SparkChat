@@ -133,7 +133,7 @@ export const VIDEO_MIN_ADAPTIVE_BITRATE = 150_000;
 const UPLINK_CHANGE_RATIO = 0.2;
 export const SCREEN_MAX_BITRATE = 2_500_000;
 export const SCREEN_DEGRADED_MAX_BITRATE = 1_000_000;
-const SCREEN_AUDIO_MAX_BITRATE = 64_000;
+export const SCREEN_AUDIO_MAX_BITRATE = 64_000;
 export const MOVIE_AUDIO_MAX_BITRATE = 192_000;
 export const MOVIE_4K_MAX_BITRATE = 20_000_000;
 export const MOVIE_1440_MAX_BITRATE = 12_000_000;
@@ -592,6 +592,7 @@ export class PeerSession {
   private unstable = false;
   private movie = false;
   private loadLevel: LoadLevel = 0;
+  private shareLoadLevel: LoadLevel = 0;
   private lastKeyFrameAt = Number.NEGATIVE_INFINITY;
   private peerScreenCaps = false;
   private allServers: RTCIceServer[];
@@ -1562,11 +1563,12 @@ export class PeerSession {
     }
   }
 
-  async setLoadLevel(level: LoadLevel): Promise<void> {
-    if (this.loadLevel === level) {
+  async setLoadLevel(level: LoadLevel, shareLevel: LoadLevel = level): Promise<void> {
+    if (this.loadLevel === level && this.shareLoadLevel === shareLevel) {
       return;
     }
     this.loadLevel = level;
+    this.shareLoadLevel = shareLevel;
     await this.applyCaps();
   }
 
@@ -1738,7 +1740,7 @@ export class PeerSession {
         frameRate: screenSettings?.frameRate ?? null,
         uplinkBps: this.movie && screenSender?.track ? uplinkIn(await read()) : null,
       })
-        : shareCap(this.loadLevel, screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
+        : shareCap(this.shareLoadLevel, screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
     );
     await this.setSenderCap(screenAudioSender, { maxBitrate: this.movie ? MOVIE_AUDIO_MAX_BITRATE : SCREEN_AUDIO_MAX_BITRATE });
     this.reportDegrade(degradeVideo ? 'video-360' : null);

@@ -1,6 +1,6 @@
 import type { SessionAuth } from '@lib/api/session-auth';
 import { getCurrentIdentity } from '@lib/e2ee';
-import type { AppSocket } from '@lib/socket';
+import { isSocketAuthenticated, type AppSocket } from '@lib/socket';
 import { createSfuApi } from '../api/sfu-api';
 import { monitorSpeaking } from '../lib/audio-level';
 import type { CallSocket, HandedOverCall } from '../lib/call-controller';
@@ -35,6 +35,7 @@ export function createGroupController({ socket, getAuth, tabs, isOneToOneLive, h
     isOneToOneLive,
     resolvePeer: (userId) => resolvePinnedPeer(socket, userId),
     handOver,
+    isSocketReady: () => isSocketAuthenticated(socket),
     createEngine: (io) =>
       createGroupMediaEngine({
         io,
