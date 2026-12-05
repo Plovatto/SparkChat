@@ -1854,17 +1854,23 @@ describe('cpu load adaptation', () => {
     return h;
   }
 
-  it('keeps the full screen share profile at every load level and lets only the camera step down', async () => {
+  it('lowers the screen frame rate first and the resolution later as its own load level grows, then recovers', async () => {
     const h = await sharing();
     const screen = () => h.connection.transceivers[2]!.sender.parameters.encodings[0];
-    const camera = () => h.connection.transceivers[1]!.sender.parameters.encodings[0];
+    expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1 });
+    await h.session.setLoadLevel(1);
+    expect(screen()).toMatchObject({ maxFramerate: 8, scaleResolutionDownBy: 1 });
+    await h.session.setLoadLevel(3);
+    expect(screen()).toMatchObject({ maxFramerate: 3, scaleResolutionDownBy: 1.5 });
+    await h.session.setLoadLevel(0);
     expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1, maxBitrate: SCREEN_MAX_BITRATE });
-    for (const level of [1, 2, 3] as const) {
-      await h.session.setLoadLevel(level);
-      expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1, maxBitrate: SCREEN_MAX_BITRATE });
-    }
-    expect(h.connection.transceivers[2]!.sender.parameters.degradationPreference).toBe('maintain-resolution');
-    expect(camera()).toMatchObject({ maxFramerate: 12, scaleResolutionDownBy: 3 });
+  });
+
+  it('keeps the full screen share while only the camera steps down for a load the encoder does not feel', async () => {
+    const h = await sharing();
+    await h.session.setLoadLevel(3, 0);
+    expect(h.connection.transceivers[2]!.sender.parameters.encodings[0]).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1, maxBitrate: SCREEN_MAX_BITRATE });
+    expect(h.connection.transceivers[1]!.sender.parameters.encodings[0]).toMatchObject({ maxFramerate: 12, scaleResolutionDownBy: 3 });
   });
 
   it('keeps voice at high priority whatever the load', async () => {

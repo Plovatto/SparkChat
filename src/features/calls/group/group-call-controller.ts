@@ -204,7 +204,8 @@ export class GroupCallController {
   private readonly callKinds = new Map<string, CallKind>();
   private pendingInvites: string[] = [];
   private readonly closedCallIds = new Set<string>();
-  private readonly endedRings = new Set<string>();
+  private readonly endedRings = new Map<string, number>();
+  private readonly verifyingRings = new Map<string, number>();
   private readonly ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingActions = new Map<string, { type: NotificationCallAction['type']; timer: ReturnType<typeof setTimeout> }>();
   private readonly resumeAttempts = new Set<string>();
@@ -714,11 +715,19 @@ export class GroupCallController {
       return;
     }
     this.rememberKind(payload.callId, payload.kind);
+    const ringExpiresAt = Date.parse(payload.ringExpiresAt);
+    if (this.endedBefore(payload.callId, ringExpiresAt)) {
+      return;
+    }
     this.endedRings.delete(payload.callId);
+    this.verifyingRings.set(payload.callId, ringExpiresAt);
     void this.isGenuineInvite(payload)
       .catch(() => false)
       .then((genuine) => {
-        if (genuine && !this.disposed && !this.endedRings.has(payload.callId)) {
+        if (this.verifyingRings.get(payload.callId) === ringExpiresAt) {
+          this.verifyingRings.delete(payload.callId);
+        }
+        if (genuine && !this.disposed && !this.endedBefore(payload.callId, ringExpiresAt)) {
           this.ring(payload);
         }
       });
@@ -758,9 +767,10 @@ export class GroupCallController {
   }
 
   private removeIncoming(callId: string): void {
+    const ended = this.snapshot.incoming.find((entry) => entry.callId === callId)?.ringExpiresAt ?? this.verifyingRings.get(callId) ?? this.deps.now();
     this.endedRings.delete(callId);
-    this.endedRings.add(callId);
-    for (const oldest of this.endedRings) {
+    this.endedRings.set(callId, ended);
+    for (const oldest of this.endedRings.keys()) {
       if (this.endedRings.size <= MAX_REMEMBERED_KINDS) {
         break;
       }
@@ -771,6 +781,11 @@ export class GroupCallController {
     if (this.snapshot.incoming.some((entry) => entry.callId === callId)) {
       this.update({ incoming: this.snapshot.incoming.filter((entry) => entry.callId !== callId) });
     }
+  }
+
+  private endedBefore(callId: string, ringExpiresAt: number): boolean {
+    const ended = this.endedRings.get(callId);
+    return ended !== undefined && !(ringExpiresAt > ended);
   }
 
   private rememberKind(callId: string, kind: CallKind): void {

@@ -2248,6 +2248,30 @@ describe('voice leveling', () => {
     expect(stopped).toBeGreaterThan(0);
   });
 
+  it('steps the camera down for glitching audio playout but keeps the screen share level', async () => {
+    const media = micMedia();
+    const w = await world({
+      alice: {
+        acquireMedia: () => Promise.resolve({ stream: media.stream, cameraFailed: false }),
+        createVoiceLeveler: () => fakeLeveler(true),
+        watchPressure: () => ({ current: () => 'nominal', stop: () => undefined }),
+      },
+    });
+    await connectCall(w);
+    const peer = w.a.peers[0]!;
+    peer.options.onConnection('connected');
+    let synthesized = 0;
+    let total = 10;
+    for (let index = 0; index < 8; index += 1) {
+      synthesized += index === 0 ? 0 : 0.2;
+      total += 2;
+      peer.statsReport = new Map([['playout', { type: 'media-playout', kind: 'audio', synthesizedSamplesDuration: synthesized, totalSamplesDuration: total }]]);
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(peer.loadLevels.at(-1)).toBeGreaterThan(0);
+    expect(peer.shareLoadLevels.filter((level) => level > 0)).toEqual([]);
+  });
+
   it('does not lower quality from the cpu limitation the encoder reports while the page is hidden', async () => {
     const levelers: FakeLeveler[] = [];
     const media = micMedia();

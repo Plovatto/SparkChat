@@ -114,10 +114,15 @@ export function nextLoad(state: LoadState, sample: LoadSample, now: number): Loa
   return { level: state.level, hotTicks: 0, calmSince };
 }
 
-export const SHARE_MAX_FRAMERATE = 15;
-export const SHARE_MAX_BITRATE = 2_500_000;
+export const SHARE_LOAD_FRAMERATE = [15, 8, 5, 3] as const;
+export const SHARE_LOAD_BITRATE = [2_500_000, 1_800_000, 1_200_000, 800_000] as const;
 export const SHARE_UNSTABLE_MAX_BITRATE = 1_000_000;
-const SHARE_BOX = [1920, 1080] as const;
+const SHARE_LOAD_BOX: ReadonlyArray<readonly [number, number]> = [
+  [1920, 1080],
+  [1920, 1080],
+  [1280, 720],
+  [1280, 720],
+];
 
 export interface ShareLoadInput {
   width: number | null;
@@ -142,11 +147,13 @@ export function fitInside(width: number | null, height: number | null, maxWidth:
   return Math.round(scale * 1000) / 1000;
 }
 
-export function shareCap({ width, height, unstable }: ShareLoadInput): ShareLoadCap {
+export function shareLoadCap(level: LoadLevel, { width, height, unstable }: ShareLoadInput): ShareLoadCap {
+  const [maxWidth, maxHeight] = SHARE_LOAD_BOX[level] ?? [1280, 720];
+  const bitrate = SHARE_LOAD_BITRATE[level];
   return {
-    maxBitrate: unstable ? SHARE_UNSTABLE_MAX_BITRATE : SHARE_MAX_BITRATE,
-    scaleResolutionDownBy: fitInside(width, height, SHARE_BOX[0], SHARE_BOX[1]),
-    maxFramerate: SHARE_MAX_FRAMERATE,
+    maxBitrate: unstable ? Math.min(bitrate, SHARE_UNSTABLE_MAX_BITRATE) : bitrate,
+    scaleResolutionDownBy: fitInside(width, height, maxWidth, maxHeight),
+    maxFramerate: SHARE_LOAD_FRAMERATE[level],
     degradationPreference: unstable ? 'balanced' : 'maintain-resolution',
   };
 }
@@ -253,12 +260,14 @@ export interface LoadContext {
 
 export interface LoadVerdict {
   level: LoadLevel;
+  shareLevel: LoadLevel;
   light: boolean;
   keyFrame: boolean;
 }
 
 export class LoadAdapter {
   private load: LoadState = LOAD_CALM;
+  private encoder: LoadState = LOAD_CALM;
   private sample: LoadStatsSample | null = null;
   private strain: StrainState = STRAIN_CALM;
   private freeze: FreezeState = FREEZE_IDLE;
@@ -268,9 +277,10 @@ export class LoadAdapter {
     this.sample = reading.sample;
     const hidden = context.hidden ?? false;
     this.load = nextLoad(this.load, { cpuRatio: reading.cpuRatio, playoutRatio: reading.playoutRatio, pressure: context.pressure, hidden }, now);
+    this.encoder = nextLoad(this.encoder, { cpuRatio: reading.cpuRatio, pressure: context.pressure, hidden }, now);
     this.strain = nextStrain(this.strain, { pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };
-    return { level: this.load.level, light: this.strain.light, keyFrame: freeze.request };
+    return { level: this.load.level, shareLevel: this.encoder.level, light: this.strain.light, keyFrame: freeze.request };
   }
 }

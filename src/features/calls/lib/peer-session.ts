@@ -1,6 +1,6 @@
 import type { CallKind, CallRole, SignalType } from '@lib/e2ee/call-crypto';
 import { selectedPairReceipt, type PairReceipt } from './call-stats';
-import { cameraLoadCap, shareCap, type LoadLevel } from './load-adaptation';
+import { cameraLoadCap, shareLoadCap, type LoadLevel } from './load-adaptation';
 import type { ShareSurfaceKind } from './share-surface';
 import { cancelInterval, cancelTimeout } from './timers';
 
@@ -195,8 +195,8 @@ export function screenEncoding({ movie, relayed, degrade, width, height, frameRa
   return { maxBitrate, scaleResolutionDownBy: 1, maxFramerate: highFrameRate ? MOVIE_HIGH_FRAMERATE : MOVIE_MAX_FRAMERATE, degradationPreference: 'maintain-framerate' };
 }
 
-function plainShareCap(width: number | null, height: number | null, unstable: boolean, degraded: boolean): SenderCap {
-  const cap = shareCap({ width, height, unstable: unstable || degraded });
+function shareCap(level: LoadLevel, width: number | null, height: number | null, unstable: boolean, degraded: boolean): SenderCap {
+  const cap = shareLoadCap(level, { width, height, unstable: unstable || degraded });
   return { ...cap, maxBitrate: degraded ? Math.min(cap.maxBitrate, SCREEN_DEGRADED_MAX_BITRATE) : cap.maxBitrate };
 }
 
@@ -592,6 +592,7 @@ export class PeerSession {
   private unstable = false;
   private movie = false;
   private loadLevel: LoadLevel = 0;
+  private shareLoadLevel: LoadLevel = 0;
   private lastKeyFrameAt = Number.NEGATIVE_INFINITY;
   private peerScreenCaps = false;
   private allServers: RTCIceServer[];
@@ -1562,11 +1563,12 @@ export class PeerSession {
     }
   }
 
-  async setLoadLevel(level: LoadLevel): Promise<void> {
-    if (this.loadLevel === level) {
+  async setLoadLevel(level: LoadLevel, shareLevel: LoadLevel = level): Promise<void> {
+    if (this.loadLevel === level && this.shareLoadLevel === shareLevel) {
       return;
     }
     this.loadLevel = level;
+    this.shareLoadLevel = shareLevel;
     await this.applyCaps();
   }
 
@@ -1738,7 +1740,7 @@ export class PeerSession {
         frameRate: screenSettings?.frameRate ?? null,
         uplinkBps: this.movie && screenSender?.track ? uplinkIn(await read()) : null,
       })
-        : plainShareCap(screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
+        : shareCap(this.shareLoadLevel, screenSettings?.width ?? null, screenSettings?.height ?? null, this.unstable, degradeVideo),
     );
     await this.setSenderCap(screenAudioSender, { maxBitrate: this.movie ? MOVIE_AUDIO_MAX_BITRATE : SCREEN_AUDIO_MAX_BITRATE });
     this.reportDegrade(degradeVideo ? 'video-360' : null);

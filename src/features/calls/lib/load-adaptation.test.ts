@@ -12,7 +12,7 @@ import {
   PLAYOUT_GLITCH_HOT_RATIO,
   readLoad,
   readShareFrames,
-  shareCap,
+  shareLoadCap,
   STRAIN_CALM,
   STRAIN_RECOVER_MS,
   type FreezeState,
@@ -158,21 +158,32 @@ describe('nextLoad', () => {
   });
 });
 
-describe('shareCap', () => {
-  it('caps a screen share to 1080p at 15 fps keeping detail', () => {
-    const cap = shareCap({ width: 2560, height: 1440, unstable: false });
+describe('shareLoadCap', () => {
+  it('caps a calm screen share to 1080p at 15 fps keeping detail', () => {
+    const cap = shareLoadCap(0, { width: 2560, height: 1440, unstable: false });
     expect(cap.maxFramerate).toBe(15);
     expect(cap.scaleResolutionDownBy).toBeCloseTo(1.333, 2);
     expect(cap.degradationPreference).toBe('maintain-resolution');
   });
 
   it('keeps native size when the screen already fits', () => {
-    expect(shareCap({ width: 1920, height: 1080, unstable: false }).scaleResolutionDownBy).toBe(1);
-    expect(shareCap({ width: null, height: null, unstable: false }).scaleResolutionDownBy).toBe(1);
+    expect(shareLoadCap(0, { width: 1920, height: 1080, unstable: false }).scaleResolutionDownBy).toBe(1);
+    expect(shareLoadCap(0, { width: null, height: null, unstable: false }).scaleResolutionDownBy).toBe(1);
+  });
+
+  it('lowers frame rate first, then resolution, as load grows', () => {
+    const size = { width: 1920, height: 1080, unstable: false };
+    const levels = [0, 1, 2, 3].map((level) => shareLoadCap(level as 0 | 1 | 2 | 3, size));
+    expect(levels.map((cap) => cap.maxFramerate)).toEqual([15, 8, 5, 3]);
+    expect(levels[1]?.scaleResolutionDownBy).toBe(1);
+    expect(levels[2]?.scaleResolutionDownBy).toBeCloseTo(1.5);
+    for (let index = 1; index < levels.length; index += 1) {
+      expect(levels[index]?.maxBitrate).toBeLessThan(levels[index - 1]?.maxBitrate ?? 0);
+    }
   });
 
   it('balances frame rate and resolution on an unstable network so the share never stalls', () => {
-    const cap = shareCap({ width: 1920, height: 1080, unstable: true });
+    const cap = shareLoadCap(0, { width: 1920, height: 1080, unstable: true });
     expect(cap.degradationPreference).toBe('balanced');
     expect(cap.maxBitrate).toBeLessThanOrEqual(1_000_000);
   });
@@ -306,7 +317,7 @@ describe('LoadAdapter', () => {
   it('lowers video, lightens voice processing and recovers a frozen share from one stats report per tick', () => {
     const adapter = new LoadAdapter();
     const context = { pressure: null, shareTrackId: 'screen' };
-    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, light: false, keyFrame: false });
+    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, shareLevel: 0, light: false, keyFrame: false });
     expect(adapter.observe(tick(2, 12, 10, 150), context, 2_000).level).toBe(0);
     const third = adapter.observe(tick(4, 14, 10, 200), context, 4_000);
     expect(third.level).toBe(1);
@@ -315,6 +326,20 @@ describe('LoadAdapter', () => {
     const fifth = adapter.observe(tick(8, 18, 30, 300), context, 8_000);
     expect(fifth.level).toBe(2);
     expect(adapter.observe(tick(10, 20, 40, 350), context, 10_000).light).toBe(true);
+  });
+
+  it('lowers the share level only for encoder or system load, never for playout glitches', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null };
+    let verdict = adapter.observe(report([playout(0, 10)]), context, 0);
+    for (let index = 1; index <= 8; index += 1) {
+      verdict = adapter.observe(report([playout(index * 0.2, 10 + index * 2)]), context, index * 2_000);
+    }
+    expect(verdict.level).toBe(3);
+    expect(verdict.shareLevel).toBe(0);
+    const pressured = { pressure: 'critical' as const, shareTrackId: null };
+    adapter.observe(report([playout(1.6, 28)]), pressured, 18_000);
+    expect(adapter.observe(report([playout(1.6, 30)]), pressured, 20_000).shareLevel).toBe(1);
   });
 
   it('lightens voice processing on an audio-only call whose playout keeps glitching', () => {

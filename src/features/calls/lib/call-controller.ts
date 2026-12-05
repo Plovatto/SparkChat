@@ -147,7 +147,7 @@ export interface PeerSessionLike {
   setNetworkUnstable: (unstable: boolean) => Promise<void>;
   applyDegrade: (step: DegradeStep | null) => Promise<void>;
   refreshBandwidth?: (report?: RTCStatsReport) => Promise<void>;
-  setLoadLevel?: (level: LoadLevel) => Promise<void>;
+  setLoadLevel?: (level: LoadLevel, shareLevel?: LoadLevel) => Promise<void>;
   requestScreenKeyFrame?: () => boolean;
   recoverStalled?: () => void;
   resumeSignaling?: () => void;
@@ -2612,7 +2612,7 @@ export class CallController {
     const sharing = this.snapshot.remoteScreenOn && !this.snapshot.remoteScreenPaused;
     const shareTrackId = sharing ? (this.snapshot.remoteScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
     const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, hidden: this.pageHidden() }, this.deps.now());
-    void peer.setLoadLevel?.(verdict.level).catch(() => undefined);
+    void peer.setLoadLevel?.(verdict.level, verdict.shareLevel).catch(() => undefined);
     if (this.voice && verdict.light !== this.voiceLight) {
       this.voiceLight = verdict.light;
       this.voice.setLight(verdict.light);
@@ -2750,7 +2750,7 @@ export class CallController {
   private teardown(state: CallState): void {
     const session = this.session;
     this.session = null;
-    this.clearCameraMuteTimer();
+    this.cameraRecovered();
     this.stopHeartbeat();
     this.stopStats();
     this.clearSocketProbe();

@@ -546,11 +546,24 @@ describe('incoming rings', () => {
     const c = build();
     await ring(CALL_ID, 45_000);
     c.decline(CALL_ID);
+    vi.advanceTimersByTime(1_000);
     await ring(CALL_ID, 45_000);
     expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
     socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    vi.advanceTimersByTime(1_000);
     await ring(CALL_ID, 45_000);
     expect(c.getSnapshot().incoming.map((entry) => entry.callId)).toEqual([CALL_ID]);
+  });
+
+  it('ignores a late copy of a ring that already ended', async () => {
+    const c = build();
+    const ringExpiresAt = new Date(Date.now() + 45_000).toISOString();
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt });
+    await flush();
+    socket.serverEmit('group-call:ring-ended', { callId: CALL_ID });
+    socket.serverEmit('group-call:incoming', { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', invitedBy: 'bob', ringExpiresAt });
+    await flush();
+    expect(c.getSnapshot().incoming).toEqual([]);
   });
 
   it('drops a ring whose end arrives while the invite is still being checked', async () => {
