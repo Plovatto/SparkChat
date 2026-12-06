@@ -3498,6 +3498,44 @@ describe('same tab recovery and glare', () => {
     expect(w.a.controller.getSnapshot().state.phase).toBe('reconnecting');
   });
 
+  it('resumes the call when both sides reload at once by completing the crossed transfers', async () => {
+    const w = await world();
+    const callId = 'bothAAAAAAAAAAAAAAAAAA';
+    const a2 = makeNode(w.alice, () => Promise.resolve({ peer: w.bob.pinned }));
+    const b2 = makeNode(w.bob, () => Promise.resolve({ peer: w.alice.pinned }));
+    for (const [node, role, peerId] of [[a2, 'caller', 'bob'], [b2, 'callee', 'alice']] as const) {
+      node.socket.receive('call:config', { enabled: true, relayAvailable: false });
+      node.socket.onEmit = (event, payload) => {
+        if (event === 'call:ice-servers') node.socket.receive('call:ice-servers-result', { callId: payload.callId, ...SERVER_ICE });
+      };
+      node.socket.receive('call:state', { callId, state: 'active', roomId: 'room-1', kind: 'voice', peerId, role, transferable: false, resumable: true, answeredAt: new Date(1_000).toISOString() });
+    }
+    await settle();
+    const fromAlice = a2.socket.sent('call:transfer')[0]!.envelope as string;
+    const fromBob = b2.socket.sent('call:transfer')[0]!.envelope as string;
+
+    a2.socket.receive('call:peer-transfer', { callId, from: 'bob', envelope: fromBob });
+    b2.socket.receive('call:peer-transfer', { callId, from: 'alice', envelope: fromAlice });
+    await settle();
+
+    expect(a2.peers.map((peer) => peer.options.role)).toEqual(['caller']);
+    expect(b2.peers.map((peer) => peer.options.role)).toEqual(['callee']);
+    expect(a2.socket.sent('call:transfer-accept')).toEqual([]);
+    expect(b2.socket.sent('call:transfer-accept')).toEqual([]);
+    expect(a2.controller.getSnapshot().state).toMatchObject({ phase: 'reconnecting', callId, connectedAt: 1_000 });
+
+    const relayed: string[] = [];
+    a2.socket.onEmit = (event, payload) => {
+      if (event === 'call:signal') relayed.push(payload.envelope as string);
+    };
+    a2.socket.connected = true;
+    a2.peers[0]!.options.sendSignal('offer', { description: { type: 'offer', sdp: 'v=0' } });
+    await settle();
+    b2.socket.receive('call:signal', { callId, from: 'alice', envelope: relayed[0] });
+    await settle();
+    expect(b2.peers[0]!.received.map((entry) => entry.type)).toEqual(['offer']);
+  });
+
   it('still only offers the switch for a call of another tab or device', async () => {
     const w = await world();
     w.a.socket.receive('call:state', { callId: 'elsewhere', state: 'active', roomId: 'room-1', kind: 'voice', peerId: 'bob', role: 'caller', transferable: true });

@@ -1919,7 +1919,7 @@ export class CallController {
     if (payload.state !== 'accepted' && payload.state !== 'active') {
       return;
     }
-    if (payload.transferable === false) {
+    if (payload.transferable === false && payload.resumable !== true) {
       if (this.snapshot.otherDevice) {
         this.update({ otherDevice: null });
       }
@@ -2075,15 +2075,19 @@ export class CallController {
     if (!content) {
       return;
     }
+    await this.finishTransferIn(session, identity, session.ownEk, content.ek);
+  }
+
+  private async finishTransferIn(session: Session, identity: CurrentIdentity, ownEk: EphemeralKeyPair, peerEk: string): Promise<void> {
     const keys = await deriveSessionKeys({
       role: session.role,
       callId: session.callId,
       callerPublicKey: session.role === 'caller' ? identity.publicKey : session.peer.publicKey,
       calleePublicKey: session.role === 'caller' ? session.peer.publicKey : identity.publicKey,
-      ownEphemeral: session.ownEk,
-      peerEphemeralPublicKey: content.ek,
+      ownEphemeral: ownEk,
+      peerEphemeralPublicKey: peerEk,
     });
-    zeroEphemeralKeyPair(session.ownEk);
+    zeroEphemeralKeyPair(ownEk);
     session.ownEk = null;
     if (this.session !== session) {
       keys.send.fill(0);
@@ -2130,6 +2134,12 @@ export class CallController {
       return;
     }
     session.seenTransfers.add(content.deviceId);
+    if (session.transferDeviceId !== null) {
+      if (session.ownEk && !session.channel) {
+        await this.finishTransferIn(session, identity, session.ownEk, content.ek);
+      }
+      return;
+    }
     const ek = await generateEphemeralKeyPair();
     try {
       const keys = await deriveSessionKeys({
