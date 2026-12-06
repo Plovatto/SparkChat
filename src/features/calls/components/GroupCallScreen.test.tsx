@@ -235,6 +235,21 @@ describe('GroupCallScreen', () => {
     expect(view.container.querySelectorAll('.sc-call-name-chip')[0]?.textContent).toBe('calls.group.unknownParticipant');
   });
 
+  it('names a participant the viewer shares no chat with by the nickname the server sends', () => {
+    const zoe = { ...participant('zoe'), nickname: 'Zoe', avatar: 3 };
+    const { view } = renderScreen({ snapshot: { participants: [participant('me'), zoe] } });
+    expect(view.container.querySelectorAll('.sc-call-name-chip')[0]?.textContent).toBe('Zoe');
+  });
+
+  it('lists every participant beside the shared screen', () => {
+    const screenVideo = mediaTrack('video');
+    const sharer = remote('ana', { screen: fakeStream(screenVideo.track) });
+    const zoe = { ...participant('zoe'), nickname: 'Zoe' };
+    renderScreen({ snapshot: { participants: [participant('me'), participant('ana'), zoe] }, media: { remotes: [sharer] } });
+    expect(screen.getByRole('button', { name: 'Ana' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Zoe' })).toBeTruthy();
+  });
+
   it('shows a screen share on the same stage as a one-to-one call instead of the tile grid', () => {
     const screenVideo = mediaTrack('video');
     const sharer = remote('ana', { screen: fakeStream(screenVideo.track) });

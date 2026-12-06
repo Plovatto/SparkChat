@@ -1,9 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LuEyeOff, LuRefreshCw, LuScreenShareOff, LuServer, LuServerCrash, LuUser, LuUsers, LuWifiOff, LuZap } from 'react-icons/lu';
-import { AVATARS } from '@features/auth/constants/avatars';
 import { Avatar } from '@features/profile-photos/components/Avatar';
-import { useUserPhoto } from '@features/profile-photos';
 import { getCurrentIdentity } from '@lib/e2ee';
 import { translate } from '@lib/i18n/app-i18n';
 import { useCall } from '../call-context';
@@ -25,7 +23,7 @@ import { CallTopBar } from './CallTopBar';
 import type { BroadcastSettings } from './DevicePicker';
 import { GroupCallAudio } from './GroupCallAudio';
 import { GroupTile } from './GroupTile';
-import { ShareStage } from './ShareStage';
+import { ShareStage, type StagePerson } from './ShareStage';
 import { useVideoOnly } from './call-hooks';
 import { useDuckedVolume } from './use-ducking';
 import { useFullscreen } from './use-fullscreen';
@@ -127,10 +125,6 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
   const monitorTrack = monitorSupport === 'local' ? shareAudioTrack(media.screenStream) : null;
   const monitorVolume = useDuckedVolume(media.movieMode && monitorTrack !== null, anyoneSpeaking, shareMonitorVolume, duckLevel);
   const selfVideo = useVideoOnly(media.cameraOn ? media.localStream : null);
-  const featured = (sharer ? others.find((participant) => participant.userId === sharer.userId) : undefined) ?? others[0] ?? null;
-  const featuredRemote = featured ? remoteById.get(featured.userId) : undefined;
-  const featuredPhoto = useUserPhoto(featured?.userId ?? null);
-  const myPhoto = useUserPhoto(selfId || null);
 
   useEffect(() => {
     if (!minimized) {
@@ -148,7 +142,11 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
 
   const displayOf = (userId: string) => {
     const display = call.peerDisplay(userId);
-    return { name: display?.name || t('calls.group.unknownParticipant'), avatar: display?.avatar ?? 0 };
+    if (display?.name) {
+      return { name: display.name, avatar: display.avatar };
+    }
+    const participant = snapshot.participants.find((candidate) => candidate.userId === userId);
+    return { name: participant?.nickname ?? t('calls.group.unknownParticipant'), avatar: participant?.avatar ?? 0 };
   };
   const sharerName = sharer ? displayOf(sharer.userId).name : '';
   const stageLabel = sharer ? t('calls.share.peerTitle', { name: sharerName }) : t('calls.share.yourScreen');
@@ -187,26 +185,30 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
         }
       : null;
 
-  const selfPerson = {
-    name: t('calls.you'),
-    avatar: me.avatar === undefined ? undefined : AVATARS[me.avatar],
-    photo: myPhoto,
-    stream: selfVideo,
-    speaking: selfSpeaking,
-    muted: media.muted,
+  const waitingOf = (participant: GroupParticipant) => {
+    const remote = remoteById.get(participant.userId);
+    if (!participant.live) {
+      return t('calls.status.reconnecting');
+    }
+    return remote && !remote.decrypting ? t('calls.group.waitingKey') : undefined;
   };
-  const featuredDisplay = featured ? displayOf(featured.userId) : null;
-  const featuredPerson =
-    featured && featuredDisplay
-      ? {
-          name: featuredDisplay.name,
-          avatar: AVATARS[featuredDisplay.avatar],
-          photo: featuredPhoto,
-          stream: featured.media?.camera ? (featuredRemote?.camera ?? null) : null,
-          speaking: featuredRemote?.speaking ?? false,
-          muted: featured.media?.muted ?? false,
-        }
-      : null;
+  const stagePeople: StagePerson[] = [
+    ...others.map((participant) => {
+      const remote = remoteById.get(participant.userId);
+      const display = displayOf(participant.userId);
+      return {
+        id: participant.userId,
+        name: display.name,
+        avatar: display.avatar,
+        stream: participant.media?.camera ? (remote?.camera ?? null) : null,
+        speaking: remote?.speaking ?? false,
+        muted: participant.media?.muted ?? false,
+        sharer: sharer?.userId === participant.userId,
+        waiting: waitingOf(participant),
+      };
+    }),
+    { id: selfId, name: t('calls.you'), avatar: me.avatar, stream: selfVideo, speaking: selfSpeaking, muted: media.muted, self: true, sharer: localStage },
+  ];
 
   return (
     <div
@@ -272,7 +274,6 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
               {others.map((participant, position) => {
                 const remote = remoteById.get(participant.userId);
                 const display = displayOf(participant.userId);
-                const waiting = !participant.live ? t('calls.status.reconnecting') : remote && !remote.decrypting ? t('calls.group.waitingKey') : undefined;
                 return (
                   <GroupTile
                     key={`participant-${participant.userId}`}
@@ -282,7 +283,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
                     video={remote?.camera ?? null}
                     speaking={remote?.speaking ?? false}
                     muted={participant.media?.muted ?? false}
-                    waiting={waiting}
+                    waiting={waitingOf(participant)}
                     index={position}
                   />
                 );
@@ -311,8 +312,7 @@ function GroupCallView({ snapshot, stage }: { snapshot: GroupCallSnapshot; stage
             local={localStage}
             title={stageLabel}
             detail={surfaceDetail}
-            remote={featuredPerson ?? selfPerson}
-            self={featuredPerson ? selfPerson : null}
+            people={stagePeople}
             myScreen={sharer && localSharing ? media.screenStream : null}
             stageRef={stageRef}
             streamVideoRef={stageVideoRef}
