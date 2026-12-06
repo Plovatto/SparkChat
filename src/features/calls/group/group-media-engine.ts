@@ -993,12 +993,12 @@ class GroupMediaRunner implements GroupMediaEngine {
       if (call.route === 'direct' && direct?.peerId === userId) {
         const audio = direct.remote;
         const camera = audio && audio.getVideoTracks().length > 0 ? shownVideo(media?.camera, audio) : null;
-        const screen = shownVideo(media?.screen, direct.screen);
+        const screen = media?.screen ? direct.screen : null;
         const share = screen ? direct.remoteShare() : NO_SHARE;
         return { userId, audio, camera, screen, ...share, speaking: this.speaking.isSpeaking(audio), decrypting: true };
       }
       const streams = call.sfu?.streams(userId) ?? NO_STREAMS;
-      const screen = shownVideo(media?.screen, streams.screen);
+      const screen = media?.screen ? streams.screen : null;
       return {
         userId,
         audio: streams.audio,

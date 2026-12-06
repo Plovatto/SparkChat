@@ -610,6 +610,24 @@ describe('invites and availability', () => {
     expect(c.getSnapshot()).toMatchObject({ candidates: null, invites: { carol: 'ringing' }, inviteError: null, inviteErrors: {} });
   });
 
+  it('drops an accepted outcome once that person leaves the call and keeps the other outcomes', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'bob', outcome: 'accepted' });
+    socket.serverEmit('group-call:invite-update', { callId: CALL_ID, inviteeId: 'carol', outcome: 'declined' });
+    expect(c.getSnapshot().invites).toEqual({ bob: 'accepted', carol: 'declined' });
+    socket.serverEmit('group-call:state', { ...STATE_SFU, participants: [STATE_SFU.participants[0]] });
+    expect(c.getSnapshot().invites).toEqual({ carol: 'declined' });
+  });
+
+  it('announces a page hide with the call id only while in a call', async () => {
+    const c = build();
+    c.notifyPageHide();
+    expect(socket.emitted('group-call:unload')).toEqual([]);
+    await c.join(CALL_ID);
+    c.notifyPageHide();
+    expect(socket.emitted('group-call:unload')).toEqual([{ callId: CALL_ID }]);
+  });
+
   it('does not invite someone whose key cannot be verified and reports server refusals', async () => {
     const c = build();
     await c.invite({ callId: CALL_ID, kind: 'voice' }, 'carol');

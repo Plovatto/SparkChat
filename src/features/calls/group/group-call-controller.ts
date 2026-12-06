@@ -190,6 +190,11 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
 
 export const EMPTY_GROUP_SNAPSHOT: GroupCallSnapshot = idleSnapshot(false, false);
 
+function withoutDepartedAccepted(invites: Record<string, GroupCallInviteOutcomeWire>, participants: GroupParticipant[]): Record<string, GroupCallInviteOutcomeWire> {
+  const present = new Set(participants.map(({ userId }) => userId));
+  return Object.fromEntries(Object.entries(invites).filter(([userId, outcome]) => outcome !== 'accepted' || present.has(userId)));
+}
+
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return Object.fromEntries(Object.entries(record).filter(([id]) => id !== key));
 }
@@ -278,6 +283,12 @@ export class GroupCallController {
     }
     this.notifyLeave(session);
     this.finish(session, { endReason: 'left', notice: null });
+  }
+
+  notifyPageHide(): void {
+    if (this.session) {
+      this.deps.socket.emit('group-call:unload', { callId: this.session.callId });
+    }
   }
 
   setMuted(muted: boolean): void {
@@ -857,7 +868,7 @@ export class GroupCallController {
     session.confirmed = true;
     session.reportOnState = false;
     const { origin, roomId, kind, topology, degrade, participants } = state;
-    this.update({ phase: 'active', origin, roomId, kind, topology, degrade, participants });
+    this.update({ phase: 'active', origin, roomId, kind, topology, degrade, participants, invites: withoutDepartedAccepted(this.snapshot.invites, participants) });
     session.engine.applyState(state);
     if (report) {
       this.sendHeartbeat(session);

@@ -125,6 +125,18 @@ export function CallProvider({ rooms, auth, onScreenCoverChange, children }: Pro
   }, [socket]);
 
   useEffect(() => {
+    if (!controller || !groupController) {
+      return;
+    }
+    const notifyPageHide = () => {
+      controller.notifyPageHide();
+      groupController.notifyPageHide();
+    };
+    window.addEventListener('pagehide', notifyPageHide);
+    return () => window.removeEventListener('pagehide', notifyPageHide);
+  }, [controller, groupController]);
+
+  useEffect(() => {
     if (!controller) {
       return;
     }
