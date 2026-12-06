@@ -8,7 +8,7 @@ import { isMounted } from '../lib/presence';
 import { DevicePicker, type BroadcastSettings, type DeviceSelection } from './DevicePicker';
 import { usePresence } from './use-presence';
 
-interface CallSettingsButtonProps {
+export interface CallSettingsButtonProps {
   cameraOn: boolean;
   supportsOutput: boolean;
   onAudioOutput: (deviceId: string) => void;

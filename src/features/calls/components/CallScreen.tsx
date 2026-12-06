@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuEyeOff, LuLoaderCircle, LuMicOff, LuMinimize2, LuPhone, LuScreenShare, LuTriangleAlert, LuUser, LuVideo, LuVolume2, LuVolumeX, LuWifiOff } from 'react-icons/lu';
+import { LuEyeOff, LuLoaderCircle, LuMicOff, LuPhone, LuScreenShare, LuTriangleAlert, LuUser, LuVideo, LuVolume2, LuVolumeX, LuWifiOff } from 'react-icons/lu';
 import { AVATARS } from '@features/auth/constants/avatars';
-import { getStoredSession } from '@features/auth/api/session-storage';
 import { Avatar } from '@features/profile-photos/components/Avatar';
 import { useUserPhoto } from '@features/profile-photos';
 import { CallDuration, CallEndedDuration } from './CallDuration';
@@ -22,39 +21,25 @@ import { CallControls } from './CallControls';
 import { CallNote } from './CallNote';
 import type { BroadcastSettings } from './DevicePicker';
 import { supportsOutputSelection } from '../lib/audio-output';
+import { CallAura, CallNameChip, CallPersonTile, CallTileAvatar } from './CallPersonTile';
 import { CallPip } from './CallPip';
 import { CallQualityBars } from './CallQualityBars';
+import { CallTopBar } from './CallTopBar';
 import { ShareStage } from './ShareStage';
 import { useSpeaking, useStreamOn, useVideoOnly } from './call-hooks';
 import { openOnMinimize, shouldClosePip, allowAutoPip } from './pip-policy';
 import { useDuckedVolume } from './use-ducking';
+import { useFullscreen } from './use-fullscreen';
 import { useShareMonitor } from './use-share-monitor';
 import { usePip } from './use-pip';
 import { usePresence } from './use-presence';
+import { useSelfProfile } from './use-self-profile';
 import '../styles/call-screen.css';
 
 interface CallScreenProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   shareAudioRef: RefObject<HTMLAudioElement | null>;
   shareMonitorRef: RefObject<HTMLAudioElement | null>;
-}
-
-function useFullscreen(target: RefObject<HTMLElement | null>): { supported: boolean; active: boolean; toggle: () => void } {
-  const [active, setActive] = useState(false);
-  const supported = typeof document !== 'undefined' && document.fullscreenEnabled === true;
-  useEffect(() => {
-    const update = () => setActive(document.fullscreenElement !== null && document.fullscreenElement === target.current);
-    document.addEventListener('fullscreenchange', update);
-    return () => document.removeEventListener('fullscreenchange', update);
-  }, [target]);
-  const toggle = () => {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
-    } else {
-      void target.current?.requestFullscreen().catch(() => undefined);
-    }
-  };
-  return { supported, active, toggle };
 }
 
 function isKeyboardFocus(target: EventTarget): boolean {
@@ -212,9 +197,9 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
   useBackLayer(!hidden, minimize);
   const screenStage = usePresence(!hidden, 260, 180);
   const bannerStage = usePresence(snapshot.screenSharing && layout.main !== 'local-screen', 240, 180);
-  const me = useMemo(() => (hidden ? null : getStoredSession()), [hidden]);
-  const meAvatar = me && AVATARS[me.avatar] ? me.avatar : undefined;
-  const myPhoto = useUserPhoto(me?.id ?? null);
+  const me = useSelfProfile(!hidden);
+  const meAvatar = me.avatar;
+  const myPhoto = useUserPhoto(me.id);
   const ended = state.phase === 'ended';
   const ringing = state.phase === 'outgoing-ringing' || state.phase === 'connecting';
   const reconnecting = state.phase === 'reconnecting';
@@ -299,88 +284,76 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
   const peerKind = snapshot.remoteScreenSurface ?? 'unknown';
   const peerSurfaceText = describeSurface(t(`calls.share.peerSurface.${peerKind}`), snapshot.remoteScreenLabel, peerKind === 'unknown');
 
-  const nameChip = (name: string, muted: boolean, extra = '') => (
-    <span className={`sc-call-chip sc-call-name-chip${extra}`}>
-      <span>{name}</span>
-      {muted && <LuMicOff size={14} className="sc-call-name-chip__muted" aria-hidden="true" />}
-    </span>
-  );
-
   const selfMedia = snapshot.cameraOn ? (
     <video ref={localRef} autoPlay playsInline muted className="sc-call-self-video" data-mirror={selfMirrored} />
   ) : (
-    <span className="sc-call-person__halo">
-      <Avatar
-        userId={me?.id ?? null}
-        avatarIndex={meAvatar}
-        icon={meAvatar === undefined ? LuUser : undefined}
-        size={112}
-        iconSize={48}
-        className="sc-call-avatar sc-call-avatar--self"
-        style={{ width: undefined, height: undefined }}
-      />
-    </span>
-  );
-
-  const aura = (userId: string | null, avatarIndex: number | undefined, icon?: typeof LuUser) => (
-    <span className="sc-call-aura" aria-hidden="true">
-      <Avatar userId={userId} avatarIndex={avatarIndex} icon={icon} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
-    </span>
+    <CallTileAvatar userId={me.id} avatarIndex={meAvatar} icon={meAvatar === undefined ? LuUser : undefined} iconSize={48} className=" sc-call-avatar--self" />
   );
 
   const peerTile = (
-    <div className={`sc-call-person${remoteSpeaking ? ' is-speaking' : ''}`} data-ringing={ringing} data-dim={reconnecting} style={{ '--tile-index': 0 } as CSSProperties}>
-      {aura(peer ? state.peerId : null, peer?.avatar)}
-      <div className="sc-call-person__center">
-        <span className="sc-call-person__halo">
-          {ringing && (
+    <CallPersonTile
+      userId={peer ? state.peerId : null}
+      avatarIndex={peer?.avatar}
+      name={peerName}
+      muted={snapshot.remoteMuted && running}
+      speaking={remoteSpeaking}
+      index={0}
+      ringing={ringing}
+      dim={reconnecting}
+    >
+      <CallTileAvatar
+        userId={peer ? state.peerId : null}
+        avatarIndex={peer?.avatar}
+        iconSize={52}
+        speaking={remoteSpeaking}
+        before={
+          ringing ? (
             <span className="sc-call-sonar" aria-hidden="true">
               <span />
               <span />
               <span />
             </span>
-          )}
-          <Avatar
-            userId={peer ? state.peerId : null}
-            avatarIndex={peer?.avatar}
-            size={112}
-            iconSize={52}
-            className={`sc-call-avatar${remoteSpeaking ? ' sc-call-speaking' : ''}`}
-            style={{ width: undefined, height: undefined }}
-          >
-            {isMounted(remoteMutedStage) && mutedBadge(false, remoteMutedStage === 'exiting')}
-          </Avatar>
-        </span>
-        {isMounted(statusStage) && (
-          <Collapse isExiting={statusStage === 'exiting'} className="sc-call-person__slot">
-            <span className="sc-call-person__status" aria-hidden="true">
-              {shownStatus.reconnecting && <LuLoaderCircle size={15} className="sc-call-spin" />}
-              {shownStatus.text}
-            </span>
-          </Collapse>
-        )}
-        {state.kind === 'video' && snapshot.remoteStream !== null && !snapshot.remoteCameraOn && (
-          <span className="sc-call-person__status">
-            <LuVideo size={14} aria-hidden="true" />
-            {t('calls.remoteCameraOff')}
+          ) : undefined
+        }
+      >
+        {isMounted(remoteMutedStage) && mutedBadge(false, remoteMutedStage === 'exiting')}
+      </CallTileAvatar>
+      {isMounted(statusStage) && (
+        <Collapse isExiting={statusStage === 'exiting'} className="sc-call-person__slot">
+          <span className="sc-call-person__status" aria-hidden="true">
+            {shownStatus.reconnecting && <LuLoaderCircle size={15} className="sc-call-spin" />}
+            {shownStatus.text}
           </span>
-        )}
-      </div>
-      {nameChip(peerName, snapshot.remoteMuted && running)}
-    </div>
+        </Collapse>
+      )}
+      {state.kind === 'video' && snapshot.remoteStream !== null && !snapshot.remoteCameraOn && (
+        <span className="sc-call-person__status">
+          <LuVideo size={14} aria-hidden="true" />
+          {t('calls.remoteCameraOff')}
+        </span>
+      )}
+    </CallPersonTile>
   );
 
   const selfTile = (
-    <div className={`sc-call-person sc-call-person--self${localSpeaking ? ' is-speaking' : ''}`} data-video={snapshot.cameraOn} style={{ '--tile-index': 1 } as CSSProperties}>
-      {!snapshot.cameraOn && aura(me?.id ?? null, meAvatar, meAvatar === undefined ? LuUser : undefined)}
-      <div className="sc-call-person__center">{selfMedia}</div>
-      {nameChip(t('calls.you'), snapshot.muted)}
-    </div>
+    <CallPersonTile
+      userId={me.id}
+      avatarIndex={meAvatar}
+      icon={meAvatar === undefined ? LuUser : undefined}
+      name={t('calls.you')}
+      muted={snapshot.muted}
+      speaking={localSpeaking}
+      index={1}
+      self
+      video={snapshot.cameraOn}
+    >
+      {selfMedia}
+    </CallPersonTile>
   );
 
   const endedCard = (
     <div className="sc-call-ended">
-      {aura(peer ? state.peerId : null, peer?.avatar)}
+      <CallAura userId={peer ? state.peerId : null} avatarIndex={peer?.avatar} />
       <Avatar userId={peer ? state.peerId : null} avatarIndex={peer?.avatar} size={96} iconSize={44} className="sc-call-avatar sc-call-avatar--ended" style={{ width: undefined, height: undefined }} />
       <h2 className="sc-call-name">{peerName}</h2>
       <p className="sc-call-ended__title">{statusText}</p>
@@ -439,33 +412,17 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
     >
       <div className="sc-call-bg" aria-hidden="true" />
 
-      <header ref={topRef} className="sc-call-topbar sc-call-chrome sc-call-chrome--top" {...chromeHandlers}>
-        <div className="sc-call-topbar__group sc-call-glass">
-          <button type="button" className="sc-call-topbar__btn" onClick={minimize} title={t('calls.minimize')} aria-label={t('calls.minimize')}>
-            <LuMinimize2 size={20} />
-          </button>
-          {!ended && (
-            <div className="sc-call-topbar__meta">
-              <span className="sc-call-topbar__name">{peerName}</span>
-              <span className="sc-call-topbar__dot" data-live={state.phase === 'active'} aria-hidden="true" />
-              <span className="sc-call-topbar__status" aria-live="polite">
-                {isVideo ? <LuVideo size={13} aria-hidden="true" /> : <LuPhone size={13} aria-hidden="true" />}
-                <span>{statusText}</span>
-              </span>
-            </div>
-          )}
-          {ended && (
-            <span className="sc-call-topbar__status sc-call-visually-hidden" aria-live="polite">
-              {statusText}
-            </span>
-          )}
-        </div>
-        {snapshot.quality !== null && !ended && (
-          <div className="sc-call-topbar__group sc-call-glass sc-call-topbar__quality">
-            <CallQualityBars bars={snapshot.quality} relayed={snapshot.relayed} />
-          </div>
-        )}
-      </header>
+      <CallTopBar
+        ref={topRef}
+        title={peerName}
+        status={statusText}
+        live={state.phase === 'active'}
+        video={isVideo}
+        ended={ended}
+        onMinimize={minimize}
+        signal={snapshot.quality !== null ? <CallQualityBars bars={snapshot.quality} relayed={snapshot.relayed} /> : null}
+        {...chromeHandlers}
+      />
 
       {notes && (
         <div className="sc-call-notes">
@@ -521,7 +478,7 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
       <main className="sc-call-body">
         <div className="sc-call-feed" data-dim={reconnecting} style={{ display: view === 'video' ? undefined : 'none' }}>
           {remoteVideo}
-          {view === 'video' && nameChip(peerName, snapshot.remoteMuted, ' sc-call-feed__name')}
+          {view === 'video' && <CallNameChip name={peerName} muted={snapshot.remoteMuted} className=" sc-call-feed__name" />}
           {view === 'video' && reconnecting && (
             <span className="sc-call-feed__status">
               <LuLoaderCircle size={18} className="sc-call-spin" aria-hidden="true" />
@@ -531,7 +488,7 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
           {view === 'video' && snapshot.cameraOn && (
             <div className={`sc-call-self${localSpeaking ? ' sc-call-speaking' : ''}`}>
               <video ref={localRef} autoPlay playsInline muted className="sc-call-self-video" data-mirror={selfMirrored} />
-              {nameChip(t('calls.you'), snapshot.muted, ' sc-call-self__name')}
+              {<CallNameChip name={t('calls.you')} muted={snapshot.muted} className=" sc-call-self__name" />}
             </div>
           )}
         </div>
