@@ -425,6 +425,15 @@ describe('full call between two controllers', () => {
     expect(peer.closed).toBe(true);
   });
 
+  it('announces a page hide with the call id only while a call is live', async () => {
+    const w = await world();
+    w.a.controller.notifyPageHide();
+    expect(w.a.socket.sent('call:unload')).toHaveLength(0);
+    await connectCall(w);
+    w.a.controller.notifyPageHide();
+    expect(w.a.socket.sent('call:unload')).toEqual([{ callId: w.a.controller.getSnapshot().state.callId }]);
+  });
+
   it('hangs up over the control channel and the socket, closing everything', async () => {
     const w = await world();
     await connectCall(w);

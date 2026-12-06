@@ -659,6 +659,7 @@ export interface ClientToServerEvents {
   'call:decline': (payload: { callId: string }) => void;
   'call:silence': (payload: { callId: string }) => void;
   'call:hangup': (payload: { callId: string }) => void;
+  'call:unload': (payload: { callId: string }) => void;
   'call:signal': (payload: { callId: string; to: string; envelope: string }) => void;
   'call:heartbeat': (payload: { callId: string; relayed?: boolean; media?: CallMediaStateWire; device?: string; groups?: true }) => void;
   'call:sync': (payload: { callId?: string | null }) => void;
@@ -669,6 +670,7 @@ export interface ClientToServerEvents {
   'group-call:join': (payload: { callId: string; device: string }) => void;
   'group-call:decline': (payload: { callId: string }) => void;
   'group-call:leave': (payload: { callId: string }) => void;
+  'group-call:unload': (payload: { callId: string }) => void;
   'group-call:heartbeat': (payload: { callId: string; device: string; relayed?: boolean; media?: GroupCallMediaStateWire }) => void;
   'group-call:sync': (payload?: { device?: string }) => void;
   'group-call:signal': (payload: { callId: string; to: string; envelope: string }) => void;

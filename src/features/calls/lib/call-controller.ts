@@ -997,6 +997,13 @@ export class CallController {
     this.machine.dispatch({ type: 'hangup-local', callId: state.callId });
   }
 
+  notifyPageHide(): void {
+    const state = this.machine.getState();
+    if (state.callId && isCallLive(state)) {
+      this.deps.socket.emit('call:unload', { callId: state.callId });
+    }
+  }
+
   handOverToGroup(fromCallId: string): HandedOverCall | null {
     const session = this.session;
     if (!session || session.callId !== fromCallId || !isCallLive(this.machine.getState())) {
