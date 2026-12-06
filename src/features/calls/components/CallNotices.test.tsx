@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
 import { CallContext, type CallApi } from '../call-context';
+import { GroupCallContext, type GroupOtherDeviceCall } from '../group';
 import { EMPTY_CALL_SNAPSHOT, type CallSnapshot } from '../lib/call-controller';
 import { CallNotices } from './CallNotices';
 
@@ -49,7 +51,7 @@ describe('CallNotices screen paused toast', () => {
   });
 });
 
-function renderWith(patch: Partial<CallSnapshot>, extra: Partial<CallApi> = {}) {
+function renderWith(patch: Partial<CallSnapshot>, extra: Partial<CallApi> = {}, groupPatch?: GroupApiPatch) {
   const api = {
     snapshot: { ...EMPTY_CALL_SNAPSHOT, ...patch },
     minimized: false,
@@ -59,13 +61,18 @@ function renderWith(patch: Partial<CallSnapshot>, extra: Partial<CallApi> = {}) 
     endOtherDeviceCall: vi.fn(),
     ...extra,
   } as unknown as CallApi;
-  const view = render(
+  const group = groupPatch ? fakeGroupApi(groupPatch) : null;
+  const notices = (
     <CallContext value={api}>
       <CallNotices />
-    </CallContext>,
+    </CallContext>
   );
-  return { api, view };
+  const view = render(group ? <GroupCallContext value={group}>{notices}</GroupCallContext> : notices);
+  return { api, group, view };
 }
+
+const groupElsewhere: GroupOtherDeviceCall = { callId: 'g', origin: 'room', roomId: 'r', kind: 'video', participants: 3 };
+const oneToOneElsewhere = { callId: 'c', peerId: 'p', kind: 'voice', roomId: 'r', role: 'caller', answeredAt: null } as const;
 
 describe('CallNotices toasts', () => {
   it('shows the security warning with a title and a labelled close button', () => {
@@ -108,5 +115,44 @@ describe('CallNotices toasts', () => {
 
     const open = renderWith({ notice: { kind: 'transfer-failed' }, state: { ...EMPTY_CALL_SNAPSHOT.state, phase: 'active', callId: 'd' } });
     expect(open.view.container.querySelector('.sc-call-toast-region')?.getAttribute('data-over-call')).toBe('true');
+  });
+});
+
+describe('CallNotices group call on another device', () => {
+  it('offers the same toast for a group call on another device and routes both actions to the group call', () => {
+    const { api, group } = renderWith({}, {}, { snapshot: { phase: 'idle', otherDevice: groupElsewhere } });
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('calls.otherDevice');
+    expect(status.textContent).toContain('calls.otherDeviceHint');
+    fireEvent.click(screen.getByRole('button', { name: 'calls.transferHere' }));
+    fireEvent.click(screen.getByRole('button', { name: 'calls.otherDeviceEnd' }));
+    expect(group?.transferHere).toHaveBeenCalledTimes(1);
+    expect(group?.endOtherDeviceCall).toHaveBeenCalledTimes(1);
+    expect(api.transferHere).not.toHaveBeenCalled();
+    expect(api.endOtherDeviceCall).not.toHaveBeenCalled();
+  });
+
+  it('never shows two other-device toasts at once', () => {
+    const { api, group } = renderWith({ otherDevice: oneToOneElsewhere }, {}, { snapshot: { phase: 'idle', otherDevice: groupElsewhere } });
+    expect(screen.getAllByRole('button', { name: 'calls.transferHere' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'calls.transferHere' }));
+    expect(api.transferHere).toHaveBeenCalledTimes(1);
+    expect(group?.transferHere).not.toHaveBeenCalled();
+  });
+
+  it('waits until the group call screen and the group notice are gone', () => {
+    const ended = renderWith({}, {}, { snapshot: { phase: 'ended', otherDevice: groupElsewhere } });
+    expect(ended.view.container.textContent).toBe('');
+    ended.view.unmount();
+    const noticed = renderWith({}, {}, { snapshot: { phase: 'idle', notice: { kind: 'other-tab' }, otherDevice: groupElsewhere } });
+    expect(noticed.view.container.textContent).toBe('');
+  });
+
+  it('hides the toast while this tab is in a call', () => {
+    const inOneToOne = renderWith({ state: { ...EMPTY_CALL_SNAPSHOT.state, phase: 'active', callId: 'd' } }, {}, { snapshot: { phase: 'idle', otherDevice: groupElsewhere } });
+    expect(inOneToOne.view.container.textContent).toBe('');
+    inOneToOne.view.unmount();
+    const inGroup = renderWith({ otherDevice: oneToOneElsewhere }, {}, { snapshot: { phase: 'active' } });
+    expect(inGroup.view.container.textContent).toBe('');
   });
 });

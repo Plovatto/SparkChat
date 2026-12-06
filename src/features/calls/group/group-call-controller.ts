@@ -63,6 +63,14 @@ export interface GroupInviteTarget {
   kind: CallKind;
 }
 
+export interface GroupOtherDeviceCall {
+  callId: string;
+  origin: GroupCallOriginWire;
+  roomId: string | null;
+  kind: CallKind;
+  participants: number;
+}
+
 export interface GroupCallSnapshot {
   phase: GroupCallPhase;
   callId: string | null;
@@ -76,6 +84,7 @@ export interface GroupCallSnapshot {
   notice: { kind: GroupCallNotice; code?: string } | null;
   untrusted: string[];
   incoming: GroupIncomingCall[];
+  otherDevice: GroupOtherDeviceCall | null;
   available: boolean;
   candidates: GroupInviteCandidates | null;
   invites: Record<string, GroupCallInviteOutcomeWire>;
@@ -110,6 +119,7 @@ interface Entry {
   kind: CallKind;
   handover: HandedOverCall | null;
   announcement: { event: 'group-call:start' | 'group-call:join' | 'group-call:sync'; payload: Record<string, string> };
+  transfer?: boolean;
 }
 
 interface PendingIce {
@@ -123,6 +133,7 @@ interface Session {
   kind: CallKind;
   engine: GroupMediaEngine;
   handedOver: boolean;
+  transfer: boolean;
   announced: boolean;
   confirmed: boolean;
   reportOnState: boolean;
@@ -177,6 +188,7 @@ function idleSnapshot(groupsEnabled: boolean, supported: boolean): GroupCallSnap
     notice: null,
     untrusted: [],
     incoming: [],
+    otherDevice: null,
     available: true,
     candidates: null,
     invites: {},
@@ -199,6 +211,10 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return Object.fromEntries(Object.entries(record).filter(([id]) => id !== key));
 }
 
+function joinEntry({ callId, origin, roomId, kind }: Pick<Entry, 'callId' | 'origin' | 'roomId' | 'kind'>, transfer = false): Entry {
+  return { callId, origin, roomId, kind, handover: null, announcement: { event: 'group-call:join', payload: { callId } }, transfer };
+}
+
 function mediaKey(engine: GroupMediaEngine): string {
   return JSON.stringify(engine.mediaState());
 }
@@ -218,6 +234,7 @@ export class GroupCallController {
   private readonly pendingActions = new Map<string, { type: NotificationCallAction['type']; timer: ReturnType<typeof setTimeout> }>();
   private readonly resumeAttempts = new Set<string>();
   private pendingResume: GroupCallServerState | null = null;
+  private otherDeviceProbe = 0;
   private snapshot: GroupCallSnapshot;
   private session: Session | null = null;
   private preparing = false;
@@ -259,16 +276,24 @@ export class GroupCallController {
 
   join(callId: string, knownKind?: CallKind): Promise<void> {
     this.removeIncoming(callId);
-    return this.enter(() =>
-      Promise.resolve<Entry>({
-        callId,
-        origin: null,
-        roomId: null,
-        kind: knownKind ?? this.callKinds.get(callId) ?? 'voice',
-        handover: null,
-        announcement: { event: 'group-call:join', payload: { callId } },
-      }),
-    );
+    return this.enter(() => Promise.resolve(joinEntry({ callId, origin: null, roomId: null, kind: knownKind ?? this.callKinds.get(callId) ?? 'voice' })));
+  }
+
+  transferHere(): Promise<void> {
+    const other = this.snapshot.otherDevice;
+    if (!other) {
+      return Promise.resolve();
+    }
+    return this.enter(() => Promise.resolve(joinEntry(other, true)));
+  }
+
+  endOtherDeviceCall(): void {
+    const other = this.snapshot.otherDevice;
+    if (!other || this.session || this.preparing) {
+      return;
+    }
+    this.deps.socket.emit('group-call:leave', { callId: other.callId, force: true });
+    this.update({ otherDevice: null });
   }
 
   decline(callId: string): void {
@@ -389,8 +414,8 @@ export class GroupCallController {
       this.update({ notice: null });
       return;
     }
-    const { incoming, available } = this.snapshot;
-    this.update({ ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported), incoming, available });
+    const { incoming, available, otherDevice } = this.snapshot;
+    this.update({ ...idleSnapshot(this.snapshot.groupsEnabled, this.snapshot.supported), incoming, available, otherDevice });
   }
 
   dispose(): void {
@@ -524,6 +549,7 @@ export class GroupCallController {
       kind,
       engine: this.deps.createEngine(io),
       handedOver: entry.handover !== null,
+      transfer: entry.transfer === true,
       announced: false,
       confirmed: false,
       reportOnState: false,
@@ -610,6 +636,9 @@ export class GroupCallController {
     this.deps.releaseWakeLock();
     this.deps.tabs.releaseCall();
     this.update({ ...ending, phase: 'ended', topology: null, degrade: 'none', participants: [], media: { ...IDLE_MEDIA, failure } });
+    if (session.transfer && !session.confirmed) {
+      void this.requestResume();
+    }
   }
 
   private sessionFor(callId: string): Session | null {
@@ -686,6 +715,28 @@ export class GroupCallController {
     this.resumeAttempts.add(state.callId);
     const { callId, origin, roomId, kind } = state;
     void this.enter(() => Promise.resolve<Entry>({ callId, origin, roomId, kind, handover: null, announcement: { event: 'group-call:sync', payload: {} } }));
+  }
+
+  private async trackOtherDevice(state: GroupCallServerState | null): Promise<void> {
+    this.otherDeviceProbe += 1;
+    const probe = this.otherDeviceProbe;
+    const selfId = this.deps.getIdentity()?.userId;
+    const elsewhere = state !== null && !state.resumable && selfId !== undefined && state.participants.some(({ userId }) => userId === selfId) && !this.deps.isOneToOneLive();
+    const heldByOtherTab = elsewhere && (await this.deps.tabs.isCallHeldByOtherTab().catch(() => true));
+    if (probe !== this.otherDeviceProbe || this.disposed || this.preparing || this.session) {
+      return;
+    }
+    const otherDevice = state && elsewhere && !heldByOtherTab ? { callId: state.callId, origin: state.origin, roomId: state.roomId, kind: state.kind, participants: state.participants.length } : null;
+    if (otherDevice || this.snapshot.otherDevice) {
+      this.update({ otherDevice });
+    }
+  }
+
+  private forgetOtherDevice(callId: string): void {
+    if (this.snapshot.otherDevice?.callId === callId) {
+      this.otherDeviceProbe += 1;
+      this.update({ otherDevice: null });
+    }
   }
 
   private onCandidates(payload: { callId: string; userIds: unknown }): void {
@@ -841,6 +892,7 @@ export class GroupCallController {
       this.rememberKind(state.callId, state.kind);
     }
     if (!this.session) {
+      void this.trackOtherDevice(state);
       this.offerResume(state);
       return;
     }
@@ -917,6 +969,7 @@ export class GroupCallController {
 
   private onEnded(payload: { callId: string; reason: unknown }): void {
     this.removeIncoming(payload.callId);
+    this.forgetOtherDevice(payload.callId);
     const session = this.sessionFor(payload.callId);
     if (!session) {
       return;
@@ -926,6 +979,7 @@ export class GroupCallController {
   }
 
   private onLeft(payload: { callId: string; reason: unknown }): void {
+    this.forgetOtherDevice(payload.callId);
     const session = this.participationOf(payload.callId);
     if (!session) {
       return;

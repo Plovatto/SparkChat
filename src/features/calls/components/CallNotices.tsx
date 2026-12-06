@@ -6,6 +6,7 @@ import { useDraggablePosition } from '@hooks/useDraggablePosition';
 import { translate } from '@lib/i18n/app-i18n';
 import { translateErrorPayload } from '@lib/api/api-error';
 import { useCall } from '../call-context';
+import { useGroupCall } from '../group';
 import { isMounted } from '../lib/presence';
 import { usePresence } from './use-presence';
 import '../styles/call-notices.css';
@@ -32,6 +33,16 @@ export function CallNotices() {
   const call = useCall();
   const { notice, otherTab, state } = call.snapshot;
   const { dismissNotice } = call;
+  const group = useGroupCall();
+  const idle = state.phase === 'idle' && !group.active;
+  const groupIdle = group.snapshot.phase === 'idle' && group.snapshot.notice === null;
+  const deviceSwitch = !idle
+    ? null
+    : call.snapshot.otherDevice
+      ? { transferHere: call.transferHere, end: call.endOtherDeviceCall, transferring: call.snapshot.transferring }
+      : group.snapshot.otherDevice && groupIdle
+        ? { transferHere: group.transferHere, end: group.endOtherDeviceCall, transferring: false }
+        : null;
 
   useEffect(() => {
     if (!notice) {
@@ -60,7 +71,7 @@ export function CallNotices() {
     };
   } else if (call.minimized && call.snapshot.screenSharing && call.snapshot.screenPaused) {
     toast = { id: 'paused', tone: 'warning', role: 'status', icon: LuMonitorPause, text: t('calls.share.pausedSharer') };
-  } else if (call.snapshot.otherDevice && state.phase === 'idle') {
+  } else if (deviceSwitch) {
     toast = {
       id: OTHER_DEVICE_ID,
       tone: 'info',
@@ -70,11 +81,11 @@ export function CallNotices() {
       text: t('calls.otherDeviceHint'),
       actions: (
         <>
-          <button type="button" className="sc-call-toast__action sc-call-toast__action--primary" onClick={call.transferHere} disabled={call.snapshot.transferring}>
+          <button type="button" className="sc-call-toast__action sc-call-toast__action--primary" onClick={deviceSwitch.transferHere} disabled={deviceSwitch.transferring}>
             <LuArrowRightLeft size={16} aria-hidden="true" />
             <span>{t('calls.transferHere')}</span>
           </button>
-          <button type="button" className="sc-call-toast__action sc-call-toast__action--danger" onClick={call.endOtherDeviceCall}>
+          <button type="button" className="sc-call-toast__action sc-call-toast__action--danger" onClick={deviceSwitch.end}>
             <span>{t('calls.otherDeviceEnd')}</span>
           </button>
         </>

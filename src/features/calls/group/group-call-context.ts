@@ -17,6 +17,8 @@ export interface GroupCallApi {
   roomCall: (roomId: string) => GroupRoomCall | null;
   decline: (callId: string) => void;
   leave: () => void;
+  transferHere: () => void;
+  endOtherDeviceCall: () => void;
   toggleMute: () => void;
   toggleCamera: () => void;
   toggleScreen: () => void;
@@ -45,6 +47,8 @@ const NOOP_API: GroupCallApi = {
   roomCall: () => null,
   decline: () => undefined,
   leave: () => undefined,
+  transferHere: () => undefined,
+  endOtherDeviceCall: () => undefined,
   toggleMute: () => undefined,
   toggleCamera: () => undefined,
   toggleScreen: () => undefined,

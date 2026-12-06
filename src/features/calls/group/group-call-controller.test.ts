@@ -1347,3 +1347,126 @@ describe('room calls', () => {
     expect(socket.emitted('group-call:join')).toEqual([{ callId: CALL_ID, device: DEVICE }]);
   });
 });
+
+describe('call on another device', () => {
+  const ELSEWHERE = { callId: CALL_ID, origin: 'room', roomId: 'room-1', kind: 'video', participants: 2 };
+
+  async function seenElsewhere(overrides: Partial<GroupCallControllerDeps> = {}): Promise<GroupCallController> {
+    const c = build(overrides);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    return c;
+  }
+
+  it('shows a call this user holds on another device and clears it when they leave, it ends or the server has none', async () => {
+    const c = await seenElsewhere();
+    expect(c.getSnapshot().otherDevice).toEqual(ELSEWHERE);
+    expect(engines).toEqual([]);
+
+    socket.serverEmit('group-call:left', { callId: CALL_ID, reason: 'left' });
+    expect(c.getSnapshot().otherDevice).toBeNull();
+
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    socket.serverEmit('group-call:ended', { callId: CALL_ID, reason: 'completed' });
+    expect(c.getSnapshot().otherDevice).toBeNull();
+
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    socket.serverEmit('group-call:state', null);
+    await flush();
+    expect(c.getSnapshot().otherDevice).toBeNull();
+  });
+
+  it('ignores a call without this user, one another tab of this browser holds and one handed over from a live one to one call', async () => {
+    let oneToOneLive = false;
+    const c = build({ isOneToOneLive: () => oneToOneLive });
+    socket.serverEmit('group-call:state', { ...STATE_SFU, participants: [{ userId: 'bob', joinedAt: NOW_ISO, live: true }] });
+    await flush();
+    expect(c.getSnapshot().otherDevice).toBeNull();
+
+    tabs.isCallHeldByOtherTab = () => Promise.resolve(true);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(c.getSnapshot().otherDevice).toBeNull();
+
+    tabs.isCallHeldByOtherTab = () => Promise.resolve(false);
+    oneToOneLive = true;
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(c.getSnapshot().otherDevice).toBeNull();
+  });
+
+  it('keeps the call on another device when the ended screen is dismissed', async () => {
+    const c = await seenElsewhere();
+    c.dismiss();
+    expect(c.getSnapshot().otherDevice).toEqual(ELSEWHERE);
+  });
+
+  it('moves the call here by joining it from this tab', async () => {
+    const c = await seenElsewhere();
+
+    await c.transferHere();
+
+    expect(socket.emitted('group-call:join')).toEqual([{ callId: CALL_ID, device: DEVICE }]);
+    expect(engine().startInputs).toEqual([{ callId: CALL_ID, selfId: 'alice', kind: 'video', handover: null }]);
+    expect(c.getSnapshot()).toMatchObject({ phase: 'joining', origin: 'room', roomId: 'room-1', kind: 'video', otherDevice: null });
+    expect(tabs.held).toBe(true);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(c.getSnapshot()).toMatchObject({ phase: 'active', otherDevice: null });
+  });
+
+  it('never leaves the call on the other device while moving it here', async () => {
+    const c = await seenElsewhere();
+
+    const moving = c.transferHere();
+    c.endOtherDeviceCall();
+    await moving;
+
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+  });
+
+  it('respects the one call per tab rule and the local refusals when moving the call here', async () => {
+    tabs.claimable = false;
+    const c = await seenElsewhere();
+    await c.transferHere();
+    expect(c.getSnapshot()).toMatchObject({ phase: 'idle', notice: { kind: 'other-tab' }, otherDevice: ELSEWHERE });
+
+    tabs.claimable = true;
+    const unsupported = await seenElsewhere({ support: () => ({ supported: false, issue: 'no-frame-transform' }) });
+    await unsupported.transferHere();
+    expect(unsupported.getSnapshot().notice).toEqual({ kind: 'unsupported-browser' });
+    expect(socket.emitted('group-call:join')).toEqual([]);
+  });
+
+  it('asks the server again after a refused move so the call on another device shows again', async () => {
+    const c = await seenElsewhere();
+    await c.transferHere();
+    const syncsBefore = socket.emitted('group-call:sync').length;
+
+    fail('group-call:join', 'groupCall.unavailable');
+    await flush();
+
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'unavailable' } });
+    expect(socket.emitted('group-call:sync').slice(syncsBefore)).toEqual([{ device: DEVICE }]);
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(c.getSnapshot().otherDevice).toEqual(ELSEWHERE);
+  });
+
+  it('offers to move the call back once it moved to another device', async () => {
+    const c = await active();
+    socket.serverEmit('group-call:transferred', { callId: CALL_ID });
+    socket.serverEmit('group-call:state', STATE_SFU);
+    await flush();
+    expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'transferred' }, otherDevice: ELSEWHERE });
+  });
+
+  it('ends the participation on the other device with a forced leave and hides the call', async () => {
+    const c = await seenElsewhere();
+    c.endOtherDeviceCall();
+    expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID, force: true }]);
+    expect(c.getSnapshot().otherDevice).toBeNull();
+  });
+});
