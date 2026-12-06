@@ -15,7 +15,7 @@ import type {
 import { ASSISTANT_USER_ID } from './assistant';
 import { openAvatarFile, type AvatarBinding } from './attachment-crypto';
 import { getCurrentIdentity, subscribeCurrentIdentity, type CurrentIdentity } from './current-identity';
-import { forgetCachedProfilePhoto, readCachedProfilePhoto, writeCachedProfilePhoto, type CachedProfilePhotoSubject } from './profile-photo-cache';
+import { cancelProfilePhotoCacheWrites, forgetCachedProfilePhoto, readCachedProfilePhoto, writeCachedProfilePhoto, type CachedProfilePhotoSubject } from './profile-photo-cache';
 import {
   createProfileKeyEnvelope,
   deriveProfileKey,
@@ -1340,6 +1340,7 @@ export async function clearRoomPhoto(roomId: string): Promise<void> {
 
 export function resetProfilePhotos(): void {
   stateGeneration += 1;
+  cancelProfilePhotoCacheWrites();
   for (const photo of userPhotos.values()) {
     URL.revokeObjectURL(photo.url);
   }

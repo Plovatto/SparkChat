@@ -248,6 +248,17 @@ describe('ShareStage group filmstrip', () => {
     expect(tab.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('closes the participant list while the stage is fullscreen', () => {
+    const base = props(new FakeStream(), { people: group() });
+    const view = render(<ShareStage {...base} />);
+    const tab = screen.getByRole('button', { name: 'calls.share.roster.open' });
+    fireEvent.click(tab);
+    expect(tab.getAttribute('aria-expanded')).toBe('true');
+
+    view.rerender(<ShareStage {...base} fullscreen={{ ...base.fullscreen, available: true, active: true }} />);
+    expect(tab.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('puts a participant picked from the list on the main stage', () => {
     render(<ShareStage {...props(new FakeStream(), { people: group() })} />);
     fireEvent.click(screen.getByRole('button', { name: 'calls.share.roster.open' }));

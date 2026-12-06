@@ -156,7 +156,8 @@ export function ShareStage({ stream, local, title, detail, people, myScreen, sta
     );
   };
 
-  const rosterTrigger = { 'aria-haspopup': 'dialog' as const, 'aria-expanded': rosterOpen, 'aria-controls': rosterOpen ? rosterId : undefined, onClick: () => setRosterOpen((open) => !open) };
+  const rosterShown = rosterOpen && !fullscreen.active;
+  const rosterTrigger = { 'aria-haspopup': 'dialog' as const, 'aria-expanded': rosterShown, 'aria-controls': rosterShown ? rosterId : undefined, onClick: () => setRosterOpen(!rosterShown) };
   const moreLabel = t('calls.share.moreParticipants', { count: hiddenPeople.length });
   const rosterLabel = t('calls.share.roster.open', { count: people.length });
 
@@ -280,7 +281,7 @@ export function ShareStage({ stream, local, title, detail, people, myScreen, sta
       )}
       <ShareRoster
         id={rosterId}
-        open={rosterOpen}
+        open={rosterShown}
         people={people}
         focusedId={focusedPerson?.id ?? null}
         insideRef={stripRef}

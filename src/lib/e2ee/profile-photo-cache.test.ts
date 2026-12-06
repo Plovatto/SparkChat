@@ -120,6 +120,17 @@ describe('profile photo cache', () => {
     expect(await rawRecords()).toEqual([]);
   });
 
+  it('drops a write that was still running when the photos were reset', async () => {
+    const { cache } = await fresh();
+    const write = cache.writeCachedProfilePhoto(ALICE, '1|e2e:pp1:first', photo());
+    cache.cancelProfilePhotoCacheWrites();
+    await write;
+    await cache.writeCachedProfilePhoto(GROUP, 'k1|e2e:rp1:photo', photo());
+
+    expect(await cache.readCachedProfilePhoto(ALICE, '1|e2e:pp1:first')).toBeNull();
+    expect(await bytesOf(await cache.readCachedProfilePhoto(GROUP, 'k1|e2e:rp1:photo'))).toEqual(Array.from(PLAINTEXT));
+  });
+
   it('keeps only the most recent photos', async () => {
     const { cache } = await fresh();
     for (let index = 0; index <= cache.MAX_CACHED_PROFILE_PHOTOS; index += 1) {

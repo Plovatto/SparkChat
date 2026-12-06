@@ -31,6 +31,7 @@ type PendingOperation = { type: 'get'; key: string; resolve: (record: StoredProf
 
 let pending: PendingOperation[] | null = null;
 let lastStoredAt = 0;
+let writeEpoch = 0;
 
 function recordKey(subject: CachedProfilePhotoSubject): string {
   return [subject.ownerId, subject.kind, subject.id].join('\n');
@@ -128,6 +129,10 @@ function readRecord(key: string): Promise<StoredProfilePhoto | undefined> {
   return new Promise((resolve) => enqueue({ type: 'get', key, resolve }));
 }
 
+export function cancelProfilePhotoCacheWrites(): void {
+  writeEpoch += 1;
+}
+
 export function forgetCachedProfilePhoto(subject: CachedProfilePhotoSubject): void {
   enqueue({ type: 'delete', key: recordKey(subject) });
 }
@@ -176,6 +181,7 @@ export async function writeCachedProfilePhoto(subject: CachedProfilePhotoSubject
   if (typeof indexedDB === 'undefined' || photo.size === 0 || photo.size > MAX_CACHED_PROFILE_PHOTO_BYTES || !MIME_PATTERN.test(photo.type)) {
     return;
   }
+  const epoch = writeEpoch;
   try {
     const bytes = new Uint8Array(await photo.arrayBuffer());
     let sealed: unknown;
@@ -185,7 +191,14 @@ export async function writeCachedProfilePhoto(subject: CachedProfilePhotoSubject
       bytes.fill(0);
     }
     const record: StoredProfilePhoto = { key: recordKey(subject), ...subject, tag, mime: photo.type, storedAt: nextStoredAt(), sealed };
-    await withStore('readwrite', (store) => store.put(record));
+    if (epoch !== writeEpoch) {
+      return;
+    }
+    await withStore('readwrite', (store) => {
+      if (epoch === writeEpoch) {
+        store.put(record);
+      }
+    });
     await pruneOldest();
   } catch {
     return;
