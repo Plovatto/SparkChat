@@ -137,6 +137,20 @@ describe('CreateAccountForm', () => {
     expect(screen.getAllByRole('button', { pressed: true }).filter((button) => button.classList.contains('sc-avatar-picker__option'))).toHaveLength(1);
   });
 
+  it('keeps the avatar tiles in an unconstrained grid inside the scroller and keeps them mounted while typing', () => {
+    renderRegister();
+    const group = screen.getByRole('group', { name: ptApp.auth.register.avatar });
+    const tilesBefore = Array.from(group.querySelectorAll('.sc-avatar-picker__option'));
+    const grid = tilesBefore[0]!.parentElement!;
+    expect(grid.classList.contains('sc-avatar-picker__grid')).toBe(true);
+    expect(grid.parentElement).toBe(group);
+    fireEvent.change(screen.getByLabelText(ptApp.auth.register.username), { target: { value: 'pandora' } });
+    fireEvent.change(screen.getByLabelText(ptApp.auth.register.password), { target: { value: 'secret1' } });
+    const tilesAfter = Array.from(group.querySelectorAll('.sc-avatar-picker__option'));
+    expect(tilesAfter).toHaveLength(tilesBefore.length);
+    tilesAfter.forEach((tile, position) => expect(tile).toBe(tilesBefore[position]));
+  });
+
   it('strips symbols from the username and counts characters', () => {
     renderRegister();
     const input = screen.getByLabelText<HTMLInputElement>(ptApp.auth.register.username);
