@@ -19,6 +19,8 @@ export function fakeGroupApi({ snapshot = {}, media = {}, api = {} }: GroupApiPa
     roomCall: () => null,
     decline: vi.fn(),
     leave: vi.fn(),
+    transferHere: vi.fn(),
+    endOtherDeviceCall: vi.fn(),
     toggleMute: vi.fn(),
     toggleCamera: vi.fn(),
     toggleScreen: vi.fn(),

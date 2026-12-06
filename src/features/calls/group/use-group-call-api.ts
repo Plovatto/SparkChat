@@ -77,6 +77,12 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
       roomCall: (roomId) => roomCalls.get(roomId) ?? null,
       decline: (callId) => controller?.decline(callId),
       leave: () => controller?.leave(),
+      transferHere: () => {
+        onEnter();
+        setMinimizedState(false);
+        void controller?.transferHere();
+      },
+      endOtherDeviceCall: () => controller?.endOtherDeviceCall(),
       toggleMute: () => controller?.setMuted(!media.muted),
       toggleCamera: () => void controller?.setCamera(!media.cameraOn),
       toggleScreen: () => void controller?.setScreen(!media.screenSharing),
