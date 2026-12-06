@@ -1,9 +1,18 @@
-export type StageItem = 'stream' | 'remote' | 'self' | 'my-screen';
+export type PersonItem = `person:${string}`;
+export type StageItem = 'stream' | 'my-screen' | PersonItem;
 
 export interface StageItems {
   stream: boolean;
-  self: boolean;
+  people: readonly string[];
   myScreen: boolean;
+}
+
+export function personItem(id: string): PersonItem {
+  return `person:${id}`;
+}
+
+export function isPersonItem(item: StageItem): item is PersonItem {
+  return item.startsWith('person:');
 }
 
 export function availableItems(items: StageItems): StageItem[] {
@@ -11,10 +20,7 @@ export function availableItems(items: StageItems): StageItem[] {
   if (items.stream) {
     list.push('stream');
   }
-  list.push('remote');
-  if (items.self) {
-    list.push('self');
-  }
+  list.push(...items.people.map(personItem));
   if (items.myScreen) {
     list.push('my-screen');
   }
@@ -26,7 +32,7 @@ export function resolveFocus(focus: StageItem, items: StageItems): StageItem {
   if (list.includes(focus)) {
     return focus;
   }
-  return list[0] ?? 'remote';
+  return list[0] ?? 'stream';
 }
 
 export function stripItems(focus: StageItem, items: StageItems): StageItem[] {
