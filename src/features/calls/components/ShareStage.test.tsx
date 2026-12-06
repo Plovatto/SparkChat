@@ -165,8 +165,22 @@ describe('ShareStage group filmstrip', () => {
     return names.map((id) => ({ id, name: id, avatar: undefined, stream: null, speaking: speaking.includes(id), muted: id === 'cy', self: id === 'me', sharer: id === 'ana' }));
   }
 
-  const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-  const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+  const sizeProperties = [
+    { owner: HTMLElement.prototype, name: 'offsetHeight' },
+    { owner: HTMLElement.prototype, name: 'offsetWidth' },
+    { owner: Element.prototype, name: 'clientHeight' },
+    { owner: Element.prototype, name: 'clientWidth' },
+  ] as const;
+  const originalSizes = sizeProperties.map(({ owner, name }) => Object.getOwnPropertyDescriptor(owner, name));
+
+  function stubStripSize(name: string, value: (element: HTMLElement) => number) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return value(this);
+      },
+    });
+  }
 
   function strip(): HTMLElement {
     return document.querySelector('.sc-stage-tiles') as HTMLElement;
@@ -179,29 +193,23 @@ describe('ShareStage group filmstrip', () => {
   beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, writable: true, value: null });
-    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.hasAttribute('data-strip-extra') ? 30 : 100;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.classList.contains('sc-stage-tiles') ? 430 : 0;
-      },
-    });
+    const tileSize = (element: HTMLElement) => (element.hasAttribute('data-strip-extra') ? 30 : 100);
+    const stripSize = (element: HTMLElement) => (element.classList.contains('sc-stage-tiles') ? 430 : 0);
+    stubStripSize('offsetHeight', tileSize);
+    stubStripSize('offsetWidth', tileSize);
+    stubStripSize('clientHeight', stripSize);
+    stubStripSize('clientWidth', stripSize);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    if (originalOffsetHeight) {
-      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
-    }
-    Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-    if (originalClientHeight) {
-      Object.defineProperty(Element.prototype, 'clientHeight', originalClientHeight);
-    }
+    sizeProperties.forEach(({ owner, name }, index) => {
+      Reflect.deleteProperty(HTMLElement.prototype, name);
+      const original = originalSizes[index];
+      if (original) {
+        Object.defineProperty(owner, name, original);
+      }
+    });
   });
 
   it('keeps the 1:1 strip without overflow tile or see all tab', () => {

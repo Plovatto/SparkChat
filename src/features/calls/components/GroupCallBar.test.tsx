@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
 import { CallContext, type CallApi } from '../call-context';
 import { GroupCallContext } from '../group';
+import { EMPTY_CALL_SNAPSHOT } from '../lib/call-controller';
 import { CallStatusBar } from './CallMiniBar';
 import { GroupCallBar } from './GroupCallBar';
 
@@ -71,7 +72,7 @@ describe('GroupCallBar', () => {
 
   it('attaches under the chat header and yields the floating bar', () => {
     const registerStatusBar = vi.fn(() => () => undefined);
-    const call = { hasStatusBar: false, registerStatusBar } as unknown as CallApi;
+    const call = { hasStatusBar: false, registerStatusBar, snapshot: EMPTY_CALL_SNAPSHOT, minimized: false } as unknown as CallApi;
     const group = fakeGroupApi({ api: { minimized: true } });
     const { container } = render(
       <CallContext value={call}>

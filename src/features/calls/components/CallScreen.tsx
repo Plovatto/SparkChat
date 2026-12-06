@@ -199,7 +199,6 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
   const bannerStage = usePresence(snapshot.screenSharing && layout.main !== 'local-screen', 240, 180);
   const me = useSelfProfile(!hidden);
   const meAvatar = me.avatar;
-  const myPhoto = useUserPhoto(me.id);
   const ended = state.phase === 'ended';
   const ringing = state.phase === 'outgoing-ringing' || state.phase === 'connecting';
   const reconnecting = state.phase === 'reconnecting';

@@ -32,7 +32,7 @@ export interface CallControlBarProps {
   onHangup: () => void;
 }
 
-export function controlDensity(buttons: number): 'compact' | 'tight' | undefined {
+function controlDensity(buttons: number): 'compact' | 'tight' | undefined {
   if (buttons >= 6) {
     return 'tight';
   }

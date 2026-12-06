@@ -30,10 +30,10 @@ export function ShareRoster({ id, open, people, focusedId, insideRef, onSelect, 
     if (!open) {
       return;
     }
+    const panel = panelRef.current;
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus({ preventScroll: true });
     return () => {
-      const panel = panelRef.current;
       const active = document.activeElement;
       if (active === null || active === document.body || (panel !== null && panel.contains(active))) {
         returnFocusRef.current?.focus({ preventScroll: true });
