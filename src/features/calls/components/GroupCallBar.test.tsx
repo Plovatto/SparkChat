@@ -2,7 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type * as ReactI18next from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeGroupApi, type GroupApiPatch } from '../../../test/fake-group-api';
+import { CallContext, type CallApi } from '../call-context';
 import { GroupCallContext } from '../group';
+import { CallStatusBar } from './CallMiniBar';
 import { GroupCallBar } from './GroupCallBar';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -50,6 +52,46 @@ describe('GroupCallBar', () => {
       <GroupCallContext value={fakeGroupApi()}>
         <GroupCallBar />
       </GroupCallContext>,
+    );
+    expect(container.textContent).toBe('');
+  });
+
+  it('renders through the shared live bar with the title and the participant count', () => {
+    const { container } = render(
+      <GroupCallContext value={fakeGroupApi({ api: { minimized: true } })}>
+        <GroupCallBar />
+      </GroupCallContext>,
+    );
+    const bar = screen.getByRole('status');
+    expect(bar.className).toContain('sc-livebar--floating');
+    expect(bar.textContent).toContain('Team');
+    expect(bar.textContent).toContain('calls.group.count');
+    expect(container.querySelector('.sc-livebar__btn--hangup')).not.toBeNull();
+  });
+
+  it('attaches under the chat header and yields the floating bar', () => {
+    const registerStatusBar = vi.fn(() => () => undefined);
+    const call = { hasStatusBar: false, registerStatusBar } as unknown as CallApi;
+    const group = fakeGroupApi({ api: { minimized: true } });
+    const { container } = render(
+      <CallContext value={call}>
+        <GroupCallContext value={group}>
+          <CallStatusBar />
+        </GroupCallContext>
+      </CallContext>,
+    );
+    expect(registerStatusBar).toHaveBeenCalled();
+    expect(container.querySelector('.sc-livebar--attached')).not.toBeNull();
+  });
+
+  it('hides the floating bar while the chat column shows its own', () => {
+    const call = { hasStatusBar: true, registerStatusBar: vi.fn(() => () => undefined) } as unknown as CallApi;
+    const { container } = render(
+      <CallContext value={call}>
+        <GroupCallContext value={fakeGroupApi({ api: { minimized: true } })}>
+          <GroupCallBar />
+        </GroupCallContext>
+      </CallContext>,
     );
     expect(container.textContent).toBe('');
   });
