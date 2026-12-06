@@ -239,25 +239,35 @@ function signIn(me: Person): void {
   photos.applyRoomSummaries([]);
 }
 
+function dmSummary(alice: { encryptedAvatar: string; envelope: string; version?: number }): RoomSummary {
+  return summary('dm', 'private', [
+    { id: 'bob', encryptedAvatar: null, profileKeyVersion: 1, profileKeyEnvelope: null },
+    { id: 'alice', encryptedAvatar: alice.encryptedAvatar, profileKeyVersion: alice.version ?? 1, profileKeyEnvelope: { envelope: alice.envelope, keyId: KEY_ONE } },
+  ]);
+}
+
+async function dmWithAlice(options: { signer?: 'alice' | 'mallory'; participantVersion?: number } = {}) {
+  const bob = await person('bob');
+  const alice = await person('alice');
+  const mallory = await person('mallory');
+  const generation = newGeneration(KEY_ONE, 1);
+  setGeneration('dm', generation);
+  roomKeyState.signing.set('alice', alice.signingPublicKey);
+  const photo = await publishUserPhoto(alice, 1);
+  const envelope = await envelopeOf(alice, 'dm', generation, 1, options.signer === 'mallory' ? mallory : alice);
+  signIn(bob);
+  photos.applyRoomSummary(dmSummary({ encryptedAvatar: photo.encryptedAvatar, envelope, version: options.participantVersion }));
+  return { bob, alice, photo, generation, envelope };
+}
+
+async function publishGroupPhoto(roomId: string, generation: Generation, name = `${roomId}-photo`): Promise<string> {
+  const url = `${MEDIA}/${name}.bin`;
+  const sealed = await attachments.sealAvatarFile(new Blob([PLAINTEXT]), { kind: 'room', roomId });
+  files.set(url, await sealed.ciphertext.arrayBuffer());
+  return crypto.sealRoomPhotoPointer({ url, fileKey: sealed.key, mime: 'image/webp' }, generation.key, roomId, generation.keyId);
+}
+
 describe('contact photos', () => {
-  async function dmWithAlice(options: { signer?: 'alice' | 'mallory'; participantVersion?: number } = {}) {
-    const bob = await person('bob');
-    const alice = await person('alice');
-    const mallory = await person('mallory');
-    const generation = newGeneration(KEY_ONE, 1);
-    setGeneration('dm', generation);
-    roomKeyState.signing.set('alice', alice.signingPublicKey);
-    const photo = await publishUserPhoto(alice, 1);
-    const envelope = await envelopeOf(alice, 'dm', generation, 1, options.signer === 'mallory' ? mallory : alice);
-    signIn(bob);
-    photos.applyRoomSummary(
-      summary('dm', 'private', [
-        { id: 'bob', encryptedAvatar: null, profileKeyVersion: 1, profileKeyEnvelope: null },
-        { id: 'alice', encryptedAvatar: photo.encryptedAvatar, profileKeyVersion: options.participantVersion ?? 1, profileKeyEnvelope: { envelope, keyId: KEY_ONE } },
-      ]),
-    );
-    return { bob, alice, photo, generation };
-  }
 
   it('decrypts a contact photo through the signed envelope and exposes it for the private room', async () => {
     await dmWithAlice();
@@ -286,8 +296,8 @@ describe('contact photos', () => {
   });
 
   it('falls back to null when the photo cannot be downloaded', async () => {
-    const { photo } = await dmWithAlice();
-    files.delete(photo.url);
+    vi.mocked(fetch).mockImplementation(() => Promise.resolve(new Response(null, { status: 404 })));
+    await dmWithAlice();
     photos.retainUserPhoto('alice');
     await settle();
     expect(photos.getUserPhotoUrl('alice')).toBeNull();
@@ -687,10 +697,7 @@ describe('group photo', () => {
     const bob = await person('bob');
     const generation = newGeneration(KEY_ONE, 1);
     setGeneration('group', generation);
-    const url = `${MEDIA}/group-photo.bin`;
-    const sealed = await attachments.sealAvatarFile(new Blob([PLAINTEXT]), { kind: 'room', roomId: 'group' });
-    files.set(url, await sealed.ciphertext.arrayBuffer());
-    const encryptedAvatar = await crypto.sealRoomPhotoPointer({ url, fileKey: sealed.key, mime: 'image/webp' }, generation.key, 'group', KEY_ONE);
+    const encryptedAvatar = await publishGroupPhoto('group', generation);
     signIn(bob);
     photos.applyRoomSummary(summary('group', 'group', [{ id: 'bob' }, { id: 'alice' }]));
     photos.retainRoomPhoto('group');
@@ -707,15 +714,122 @@ describe('group photo', () => {
     const generation = newGeneration(KEY_ONE, 1);
     setGeneration('group', generation);
     setGeneration('other', generation);
-    const url = `${MEDIA}/copied.bin`;
-    const sealed = await attachments.sealAvatarFile(new Blob([PLAINTEXT]), { kind: 'room', roomId: 'other' });
-    files.set(url, await sealed.ciphertext.arrayBuffer());
-    const encryptedAvatar = await crypto.sealRoomPhotoPointer({ url, fileKey: sealed.key, mime: 'image/webp' }, generation.key, 'other', KEY_ONE);
+    const encryptedAvatar = await publishGroupPhoto('other', generation, 'copied');
     signIn(bob);
     photos.applyRoomSummary(summary('group', 'group', [{ id: 'bob' }], { encryptedAvatar: { encryptedAvatar, keyId: KEY_ONE } }));
     photos.retainRoomPhoto('group');
     await settle();
     expect(photos.getRoomPhotoUrl('group')).toBeNull();
+  });
+});
+
+describe('persistent photo cache', () => {
+  const ALICE_SUBJECT = { ownerId: 'bob', kind: 'user', id: 'alice' } as const;
+
+  beforeEach(async () => {
+    const { IDBFactory } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+  });
+
+  async function reopen(me: Person): Promise<void> {
+    vi.resetModules();
+    identity = await import('./current-identity');
+    photos = await import('./profile-photos');
+    socket = new FakeSocket();
+    signIn(me);
+    vi.mocked(fetch).mockClear();
+  }
+
+  async function waitUntilCached(subject: { ownerId: string; kind: 'user' | 'room'; id: string }, tag: string): Promise<void> {
+    const cache = await import('./profile-photo-cache');
+    await vi.waitFor(async () => {
+      expect(await cache.readCachedProfilePhoto(subject, tag)).not.toBeNull();
+    });
+  }
+
+  async function cachedAliceOnReopen() {
+    const setup = await dmWithAlice();
+    photos.retainRoomPhoto('dm');
+    await waitUntilCached(ALICE_SUBJECT, `1|${setup.photo.encryptedAvatar}`);
+    await reopen(setup.bob);
+    return setup;
+  }
+
+  it('shows the cached contact photo as soon as the room list arrives, without key lookups or downloads', async () => {
+    const { photo, envelope } = await cachedAliceOnReopen();
+    roomKeyState.signing.clear();
+    roomKeyState.generations.clear();
+
+    photos.applyRoomSummary(dmSummary({ encryptedAvatar: photo.encryptedAvatar, envelope }));
+
+    await vi.waitFor(() => {
+      expect(photos.getRoomPhotoUrl('dm')).not.toBeNull();
+    });
+    expect(await bytesOfUrl(photos.getRoomPhotoUrl('dm'))).toEqual(Array.from(PLAINTEXT));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('never resurrects a cached photo the contact replaced with one this account cannot open', async () => {
+    const { alice, photo, envelope } = await cachedAliceOnReopen();
+    const replaced = await publishUserPhoto(alice, 2);
+    const cache = await import('./profile-photo-cache');
+
+    photos.applyRoomSummary(dmSummary({ encryptedAvatar: replaced.encryptedAvatar, envelope, version: 2 }));
+    photos.retainRoomPhoto('dm');
+    await vi.waitFor(async () => {
+      expect(await cache.readCachedProfilePhoto(ALICE_SUBJECT, `1|${photo.encryptedAvatar}`)).toBeNull();
+    });
+    await settle();
+
+    expect(photos.getRoomPhotoUrl('dm')).toBeNull();
+  });
+
+  it('forgets the cached photo when the contact removes it', async () => {
+    const { photo } = await dmWithAlice();
+    photos.retainRoomPhoto('dm');
+    const tag = `1|${photo.encryptedAvatar}`;
+    await waitUntilCached(ALICE_SUBJECT, tag);
+
+    photos.handleUserAvatarUpdated({ userId: 'alice', encryptedAvatar: null, profileKeyVersion: 1 });
+
+    const cache = await import('./profile-photo-cache');
+    expect(await cache.readCachedProfilePhoto(ALICE_SUBJECT, tag)).toBeNull();
+  });
+
+  it('shows the cached group photo on reopen before the room key is available', async () => {
+    const bob = await person('bob');
+    const generation = newGeneration(KEY_ONE, 1);
+    setGeneration('group', generation);
+    const encryptedAvatar = await publishGroupPhoto('group', generation);
+    const groupSummary = summary('group', 'group', [{ id: 'bob' }, { id: 'alice' }], { encryptedAvatar: { encryptedAvatar, keyId: KEY_ONE } });
+    signIn(bob);
+    photos.applyRoomSummary(groupSummary);
+    photos.retainRoomPhoto('group');
+    await waitUntilCached({ ownerId: 'bob', kind: 'room', id: 'group' }, `${KEY_ONE}|${encryptedAvatar}`);
+
+    await reopen(bob);
+    roomKeyState.generations.clear();
+    photos.applyRoomSummary(groupSummary);
+
+    await vi.waitFor(() => {
+      expect(photos.getRoomPhotoUrl('group')).not.toBeNull();
+    });
+    expect(await bytesOfUrl(photos.getRoomPhotoUrl('group'))).toEqual(Array.from(PLAINTEXT));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('caches its own uploaded photo once the server confirms it', async () => {
+    const bob = await person('bob');
+    signIn(bob);
+    const version = photos.nextProfileKeyVersion();
+    const pointer = { url: `${MEDIA}/own.bin`, fileKey: 'f'.repeat(43), mime: 'image/webp' };
+    const upload = photos.publishMyPhoto(pointer, version, new Blob([PLAINTEXT], { type: 'image/webp' }));
+    await settle();
+    const [sent] = socket.emittedOf('user:set-avatar');
+    socket.receive('user:avatar-updated', { userId: 'bob', encryptedAvatar: sent?.encryptedAvatar, profileKeyVersion: version });
+    await upload;
+
+    await waitUntilCached({ ownerId: 'bob', kind: 'user', id: 'bob' }, `${version}|${String(sent?.encryptedAvatar)}`);
   });
 });
 

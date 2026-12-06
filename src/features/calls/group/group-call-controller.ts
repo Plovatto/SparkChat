@@ -18,6 +18,7 @@ import type { TabOwnership } from '../lib/tab-ownership';
 import { cancelInterval, cancelTimeout } from '../lib/timers';
 import { readGroupCallState, readGroupKeyPayload, sanitizeGroupEndReason, sanitizeGroupLeftReason, type GroupCallServerState, type GroupParticipant } from './group-call-state';
 import type { GroupEngineIo, GroupMediaEngine, GroupMediaSnapshot, ScreenShareResult } from './group-media-engine';
+import { RoomCallStore } from './room-call-store';
 import type { GroupSupport } from './group-support';
 
 const GROUP_ICE_SERVERS_TIMEOUT_MS = 8_000;
@@ -202,6 +203,8 @@ export class GroupCallController {
   private readonly listeners = new Set<() => void>();
   private readonly detach: Array<() => void> = [];
   private readonly callKinds = new Map<string, CallKind>();
+  readonly roomCalls = new RoomCallStore();
+  private roomCallsRequested = false;
   private pendingInvites: string[] = [];
   private readonly closedCallIds = new Set<string>();
   private readonly endedRings = new Map<string, number>();
@@ -249,14 +252,14 @@ export class GroupCallController {
     });
   }
 
-  join(callId: string): Promise<void> {
+  join(callId: string, knownKind?: CallKind): Promise<void> {
     this.removeIncoming(callId);
     return this.enter(() =>
       Promise.resolve<Entry>({
         callId,
         origin: null,
         roomId: null,
-        kind: this.callKinds.get(callId) ?? 'voice',
+        kind: knownKind ?? this.callKinds.get(callId) ?? 'voice',
         handover: null,
         announcement: { event: 'group-call:join', payload: { callId } },
       }),
@@ -394,6 +397,7 @@ export class GroupCallController {
     }
     this.pendingActions.clear();
     this.leave();
+    this.roomCalls.dispose();
     for (const undo of this.detach.splice(0)) {
       undo();
     }
@@ -412,6 +416,8 @@ export class GroupCallController {
       ['call:config', (payload: { groups?: unknown }) => this.onConfig(payload)],
       ['group-call:incoming', (payload: GroupCallIncomingPayload) => this.onIncoming(payload)],
       ['group-call:availability', (payload: { available?: unknown }) => this.update({ available: payload.available !== false })],
+      ['group-call:room-status', (payload: unknown) => this.roomCalls.applyStatus(payload)],
+      ['group-call:room-calls-result', (payload: unknown) => this.roomCalls.applyResult(payload)],
       ['group-call:candidates-result', (payload: { callId: string; userIds: unknown }) => this.onCandidates(payload)],
       ['group-call:invite-update', (payload: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }) => this.onInviteUpdate(payload)],
       ['group-call:ring-ended', (payload: { callId: string }) => this.removeIncoming(payload.callId)],
@@ -608,8 +614,17 @@ export class GroupCallController {
     return session && (session.confirmed || session.handedOver) ? session : null;
   }
 
+  private requestRoomCalls(): void {
+    if (this.roomCallsRequested || this.disposed || !this.snapshot.groupsEnabled || this.deps.socket.connected === false) {
+      return;
+    }
+    this.roomCallsRequested = true;
+    this.deps.socket.emit('group-call:room-calls');
+  }
+
   private onConnect(): void {
     this.deps.socket.emit('group-call:availability');
+    this.requestRoomCalls();
     if (!this.session && !this.preparing && !this.disposed) {
       void this.requestResume();
       return;
@@ -631,6 +646,12 @@ export class GroupCallController {
 
   private onConfig(payload: { groups?: unknown }): void {
     this.update({ groupsEnabled: payload.groups === true });
+    if (payload.groups === true) {
+      this.requestRoomCalls();
+    } else {
+      this.roomCallsRequested = false;
+      this.roomCalls.clear();
+    }
     const pending = this.pendingResume;
     this.pendingResume = null;
     if (pending && payload.groups === true) {
@@ -1061,6 +1082,8 @@ export class GroupCallController {
   }
 
   private onDisconnect(): void {
+    this.roomCallsRequested = false;
+    this.roomCalls.clear();
     if (this.session) {
       this.update({ phase: 'reconnecting' });
     }

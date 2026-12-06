@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { LuFlashlight, LuFlashlightOff } from 'react-icons/lu';
 import type { TorchControl } from './use-torch';
 import { useToggleRipple } from './call-hooks';
-import '../styles/torch.css';
 
 interface TorchButtonProps {
   torch: TorchControl;

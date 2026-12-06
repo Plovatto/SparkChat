@@ -1,7 +1,8 @@
-import { useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
-import { LuLoaderCircle, LuMicOff } from 'react-icons/lu';
-import { Avatar } from '@features/profile-photos/components/Avatar';
+import { useEffect, useReducer, useRef, useState } from 'react';
+import type { IconType } from 'react-icons';
+import { LuLoaderCircle } from 'react-icons/lu';
 import { watchTrackMute } from '../lib/frozen-frame';
+import { CallPersonTile, CallTileAvatar } from './CallPersonTile';
 import { useStreamOn } from './call-hooks';
 
 const MUTE_GRACE_MS = 1500;
@@ -74,43 +75,43 @@ function TileVideo({ stream, mirrored }: { stream: MediaStream; mirrored: boolea
 }
 
 export interface GroupTileProps {
-  userId: string;
+  userId: string | null;
   name: string;
-  avatar: number;
+  avatar: number | undefined;
+  icon?: IconType | undefined;
   video: MediaStream | null;
   speaking: boolean;
   muted: boolean;
+  self?: boolean;
   mirrored?: boolean;
   waiting?: string | undefined;
   index: number;
 }
 
-export function GroupTile({ userId, name, avatar, video, speaking, muted, mirrored = false, waiting, index }: GroupTileProps) {
+export function GroupTile({ userId, name, avatar, icon, video, speaking, muted, self = false, mirrored = false, waiting, index }: GroupTileProps) {
   const live = useLiveVideo(video);
   return (
-    <div className={`sc-call-person${speaking ? ' is-speaking' : ''}`} data-video={live} data-dim={waiting ? true : undefined} style={{ '--tile-index': index } as CSSProperties}>
-      <span className="sc-call-aura" aria-hidden="true">
-        <Avatar userId={userId} avatarIndex={avatar} size={8} iconSize={1} className="sc-call-aura__fill" style={{ width: undefined, height: undefined }} />
-      </span>
-      <div className="sc-call-person__center">
-        {live && video ? (
-          <TileVideo stream={video} mirrored={mirrored} />
-        ) : (
-          <span className="sc-call-person__halo">
-            <Avatar userId={userId} avatarIndex={avatar} size={112} iconSize={52} className={`sc-call-avatar${speaking ? ' sc-call-speaking' : ''}`} style={{ width: undefined, height: undefined }} />
+    <CallPersonTile
+      userId={userId}
+      avatarIndex={avatar}
+      icon={icon}
+      name={name}
+      muted={muted}
+      speaking={speaking}
+      index={index}
+      self={self}
+      video={live}
+      dim={waiting ? true : undefined}
+      overlay={
+        waiting ? (
+          <span role="status">
+            <LuLoaderCircle size={20} className="sc-call-spin sc-group-tile__spinner" aria-hidden="true" title={waiting} />
+            <span className="sc-call-visually-hidden">{waiting}</span>
           </span>
-        )}
-      </div>
-      <span className="sc-call-chip sc-call-name-chip">
-        <span>{name}</span>
-        {muted && <LuMicOff size={14} className="sc-call-name-chip__muted" aria-hidden="true" />}
-      </span>
-      {waiting ? (
-        <span role="status">
-          <LuLoaderCircle size={20} className="sc-call-spin sc-group-tile__spinner" aria-hidden="true" title={waiting} />
-          <span className="sc-call-visually-hidden">{waiting}</span>
-        </span>
-      ) : undefined}
-    </div>
+        ) : undefined
+      }
+    >
+      {live && video ? <TileVideo stream={video} mirrored={mirrored} /> : <CallTileAvatar userId={userId} avatarIndex={avatar} icon={icon} iconSize={self ? 48 : 52} speaking={speaking} className={self ? ' sc-call-avatar--self' : ''} />}
+    </CallPersonTile>
   );
 }

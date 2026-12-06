@@ -12,7 +12,8 @@ import type {
 import { SFU_TRACK_KINDS } from '../api/sfu-api';
 import { readGroupMediaState, type GroupMediaState } from '../lib/media-state';
 
-const MAX_PARTICIPANTS = 8;
+export const MAX_PARTICIPANTS = 8;
+const MAX_NICKNAME_LENGTH = 64;
 
 const ORIGINS: Record<GroupCallOriginWire, true> = { room: true, private: true };
 const TOPOLOGIES: Record<GroupTopologyWire, true> = { direct: true, sfu: true, 'to-direct': true };
@@ -39,6 +40,8 @@ export interface GroupParticipant {
   live: boolean;
   media: GroupMediaState | null;
   sources?: GroupCallSfuSourcesWire;
+  nickname?: string;
+  avatar?: number;
 }
 
 export interface GroupCallServerState {
@@ -85,7 +88,16 @@ function readParticipant(value: unknown): GroupParticipant | null {
     return null;
   }
   const sources = readSources(value.sources);
-  return { userId, joinedAt, live, media: readGroupMediaState(media), ...(sources ? { sources } : {}) };
+  const { nickname, avatar } = value;
+  return {
+    userId,
+    joinedAt,
+    live,
+    media: readGroupMediaState(media),
+    ...(sources ? { sources } : {}),
+    ...(typeof nickname === 'string' && nickname.length > 0 && nickname.length <= MAX_NICKNAME_LENGTH ? { nickname } : {}),
+    ...(isEpoch(avatar) ? { avatar } : {}),
+  };
 }
 
 function readParticipants(value: unknown): GroupParticipant[] | null {

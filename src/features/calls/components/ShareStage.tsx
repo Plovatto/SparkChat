@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LuExternalLink, LuMaximize, LuMicOff, LuMinimize, LuPanelRightClose, LuPanelRightOpen, LuPictureInPicture2, LuScreenShare, LuUser } from 'react-icons/lu';
-import { AVATAR_ICON_COLOR, type AVATARS } from '@features/auth/constants/avatars';
+import { LuExternalLink, LuLoaderCircle, LuMaximize, LuMicOff, LuMinimize, LuPanelRightClose, LuPanelRightOpen, LuPictureInPicture2, LuScreenShare, LuUsers } from 'react-icons/lu';
 import { mirrorSelfView } from '../lib/self-view';
-import { OverlayVisibility, resolveFocus, stripItems, type StageItem } from '../lib/stage-focus';
+import { OverlayVisibility, isPersonItem, personItem, resolveFocus, stripItems, type PersonItem, type StageItem } from '../lib/stage-focus';
+import { ShareRoster } from './ShareRoster';
+import { StageAvatar, type StagePerson } from './StageAvatar';
 import { StageStream, StreamVideo } from './StageStream';
+import { useFilmstrip } from './use-filmstrip';
+
+export type { StagePerson } from './StageAvatar';
+
+const ROSTER_MIN_PEOPLE = 3;
+const MORE_FACES = 3;
 
 function useVideoRatio(ref: RefObject<HTMLVideoElement | null>, stream: MediaStream | null): number | null {
   const [ratio, setRatio] = useState<number | null>(null);
@@ -30,22 +37,12 @@ function useVideoRatio(ref: RefObject<HTMLVideoElement | null>, stream: MediaStr
   return ratio;
 }
 
-interface Person {
-  name: string;
-  avatar: (typeof AVATARS)[number] | undefined;
-  photo?: string | null;
-  stream: MediaStream | null;
-  speaking: boolean;
-  muted: boolean;
-}
-
 export interface ShareStageProps {
   stream: MediaStream | null;
   local: boolean;
   title: string;
   detail: string;
-  remote: Person;
-  self: Person | null;
+  people: readonly StagePerson[];
   myScreen: MediaStream | null;
   stageRef: RefObject<HTMLDivElement | null>;
   streamVideoRef: RefObject<HTMLVideoElement | null>;
@@ -58,27 +55,32 @@ export interface ShareStageProps {
   cinema?: boolean;
 }
 
-function Avatar({ person, size }: { person: Person; size: number }) {
-  return (
-    <div className="sc-stage-avatar" style={{ width: `${size}px`, height: `${size}px`, background: person.avatar?.bgGradient, overflow: 'hidden' }}>
-      {person.photo ? <img src={person.photo} alt="" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '50%', display: 'block' }} /> : person.avatar ? <person.avatar.icon size={Math.round(size / 2)} color={AVATAR_ICON_COLOR} /> : <LuUser size={Math.round(size / 2.4)} aria-hidden="true" />}
-    </div>
-  );
+function pinnedInStrip(item: StageItem, person: StagePerson | undefined): boolean {
+  return !isPersonItem(item) || person?.self === true || person?.sharer === true;
 }
 
-export function ShareStage({ stream, local, title, detail, remote, self, myScreen, stageRef, streamVideoRef, fullscreen, pip, previewHidden, paused, streamWindow, onStop, cinema = false }: ShareStageProps) {
+export function ShareStage({ stream, local, title, detail, people, myScreen, stageRef, streamVideoRef, fullscreen, pip, previewHidden, paused, streamWindow, onStop, cinema = false }: ShareStageProps) {
   const { t } = useTranslation();
   const [focus, setFocus] = useState<StageItem>('stream');
   const [overlay, setOverlay] = useState(false);
   const [stripHidden, setStripHidden] = useState(false);
   const visibilityRef = useRef<OverlayVisibility | null>(null);
   visibilityRef.current ??= new OverlayVisibility(setOverlay);
-  const items = { stream: stream !== null, self: self !== null, myScreen: myScreen !== null };
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const rosterId = useId();
+  const stripRef = useRef<HTMLDivElement>(null);
+  const items = { stream: stream !== null, people: people.map((person) => person.id), myScreen: myScreen !== null };
   const current = resolveFocus(focus, items);
   const strip = stripItems(focus, items);
   const ratio = useVideoRatio(streamVideoRef, stream);
   const fitMedia = current === 'stream' && !(local && previewHidden);
   const showStrip = strip.length > 0 && !stripHidden;
+  const byItem = new Map<StageItem, StagePerson>(people.map((person) => [personItem(person.id), person]));
+  const speakers = people.filter((person) => person.speaking).map((person) => personItem(person.id));
+  const film = useFilmstrip<StageItem>(stripRef, strip.map((item) => ({ key: item, pinned: pinnedInStrip(item, byItem.get(item)) })), speakers, showStrip);
+  const hiddenPeople = film.hidden.flatMap((item) => byItem.get(item) ?? []);
+  const showRosterTab = people.length >= ROSTER_MIN_PEOPLE;
+  const focusedPerson = isPersonItem(current) ? (byItem.get(current) ?? null) : null;
 
   useEffect(() => () => visibilityRef.current?.dispose(), []);
 
@@ -88,63 +90,76 @@ export function ShareStage({ stream, local, title, detail, remote, self, myScree
     </span>
   );
 
-  const personView = (person: Person, mirror: boolean, size: number) =>
-    person.stream ? <StreamVideo stream={person.stream} mirror={mirror} /> : <Avatar person={person} size={size} />;
+  const personName = (person: StagePerson) => (person.self ? t('calls.you') : person.name);
+
+  const personView = (person: StagePerson, size: number) =>
+    person.stream ? <StreamVideo stream={person.stream} mirror={person.self === true && mirrorSelfView(person.stream)} /> : <StageAvatar person={person} size={size} />;
 
   const mainView = (): ReactNode => {
-    switch (current) {
-      case 'stream':
-        return <StageStream stream={stream} local={local} label={title} previewHidden={previewHidden} paused={paused} />;
-      case 'remote':
-        return personView(remote, false, 112);
-      case 'self':
-        return self ? personView(self, mirrorSelfView(self.stream), 112) : null;
-      case 'my-screen':
-        return <StreamVideo stream={myScreen} fit="contain" label={t('calls.share.yourScreen')} />;
+    if (current === 'stream') {
+      return <StageStream stream={stream} local={local} label={title} previewHidden={previewHidden} paused={paused} />;
     }
+    if (current === 'my-screen') {
+      return <StreamVideo stream={myScreen} fit="contain" label={t('calls.share.yourScreen')} />;
+    }
+    const person = byItem.get(current);
+    return person ? personView(person, 112) : null;
+  };
+
+  const personTile = (item: PersonItem, index: number) => {
+    const person = byItem.get(item);
+    if (!person) {
+      return null;
+    }
+    const name = personName(person);
+    return (
+      <button
+        key={item}
+        type="button"
+        data-strip-tile=""
+        className={`sc-call-tile${person.speaking ? ' sc-call-speaking' : ''}`}
+        data-dim={person.waiting ? true : undefined}
+        aria-label={person.waiting ? `${name} · ${person.waiting}` : name}
+        onClick={() => setFocus(item)}
+        style={{ '--tile-index': index } as CSSProperties}
+      >
+        {personView(person, 52)}
+        <span className="sc-call-chip">
+          <span>{name}</span>
+        </span>
+        {person.muted && mutedBadge}
+        {person.waiting ? <LuLoaderCircle size={18} className="sc-call-spin sc-call-tile__spinner" aria-hidden="true" /> : undefined}
+      </button>
+    );
   };
 
   const tile = (item: StageItem, index: number) => {
-    const common = { type: 'button' as const, onClick: () => setFocus(item), style: { '--tile-index': index } as CSSProperties };
-    switch (item) {
-      case 'stream':
-        return (
-          <button key={item} {...common} className="sc-call-tile sc-call-tile--screen" aria-label={title}>
-            {local && previewHidden ? <LuScreenShare size={22} aria-hidden="true" /> : <StreamVideo stream={stream} fit="contain" />}
-            <span className="sc-stage-live sc-stage-live--small">{t('calls.share.live')}</span>
-          </button>
-        );
-      case 'remote':
-        return (
-          <button key={item} {...common} className={`sc-call-tile${remote.speaking ? ' sc-call-speaking' : ''}`} aria-label={remote.name}>
-            {personView(remote, false, 52)}
-            <span className="sc-call-chip">
-              <span>{remote.name}</span>
-            </span>
-            {remote.muted && mutedBadge}
-          </button>
-        );
-      case 'self':
-        return self ? (
-          <button key={item} {...common} className={`sc-call-tile${self.speaking ? ' sc-call-speaking' : ''}`} aria-label={t('calls.you')}>
-            {personView(self, mirrorSelfView(self.stream), 52)}
-            <span className="sc-call-chip">
-              <span>{t('calls.you')}</span>
-            </span>
-            {self.muted && mutedBadge}
-          </button>
-        ) : null;
-      case 'my-screen':
-        return (
-          <button key={item} {...common} className="sc-call-tile sc-call-tile--screen" aria-label={t('calls.share.yourScreen')}>
-            <StreamVideo stream={myScreen} fit="contain" />
-            <span className="sc-call-chip">
-              <span>{t('calls.share.yourScreen')}</span>
-            </span>
-          </button>
-        );
+    if (isPersonItem(item)) {
+      return personTile(item, index);
     }
+    const common = { type: 'button' as const, 'data-strip-tile': '', onClick: () => setFocus(item), style: { '--tile-index': index } as CSSProperties };
+    if (item === 'stream') {
+      return (
+        <button key={item} {...common} className="sc-call-tile sc-call-tile--screen" aria-label={title}>
+          {local && previewHidden ? <LuScreenShare size={22} aria-hidden="true" /> : <StreamVideo stream={stream} fit="contain" />}
+          <span className="sc-stage-live sc-stage-live--small">{t('calls.share.live')}</span>
+        </button>
+      );
+    }
+    return (
+      <button key={item} {...common} className="sc-call-tile sc-call-tile--screen" aria-label={t('calls.share.yourScreen')}>
+        <StreamVideo stream={myScreen} fit="contain" />
+        <span className="sc-call-chip">
+          <span>{t('calls.share.yourScreen')}</span>
+        </span>
+      </button>
+    );
   };
+
+  const rosterShown = rosterOpen && !fullscreen.active;
+  const rosterTrigger = { 'aria-haspopup': 'dialog' as const, 'aria-expanded': rosterShown, 'aria-controls': rosterShown ? rosterId : undefined, onClick: () => setRosterOpen(!rosterShown) };
+  const moreLabel = t('calls.share.moreParticipants', { count: hiddenPeople.length });
+  const rosterLabel = t('calls.share.roster.open', { count: people.length });
 
   const visibility = visibilityRef.current;
   const fullscreenLabel = fullscreen.active ? t('calls.share.exitFullscreen') : t('calls.share.fullscreen');
@@ -240,7 +255,42 @@ export function ShareStage({ stream, local, title, detail, remote, self, myScree
           </div>
         </div>
       </div>
-      {showStrip && <div className="sc-stage-tiles">{strip.map((item, index) => tile(item, index))}</div>}
+      {showStrip && (
+        <div ref={stripRef} className="sc-stage-tiles" data-overflow={hiddenPeople.length > 0 || undefined}>
+          {film.visible.map((item, index) => tile(item, index))}
+          {hiddenPeople.length > 0 ? (
+            <button key="more" type="button" data-strip-tile="" className="sc-call-tile sc-call-tile--more" aria-label={moreLabel} title={moreLabel} style={{ '--tile-index': film.visible.length } as CSSProperties} {...rosterTrigger}>
+              <span className="sc-stage-more__faces" aria-hidden="true">
+                {hiddenPeople.slice(0, MORE_FACES).map((person) => (
+                  <StageAvatar key={person.id} person={person} size={30} className="sc-stage-more__face" />
+                ))}
+              </span>
+              <span className="sc-stage-more__count" aria-hidden="true">
+                +{hiddenPeople.length}
+              </span>
+            </button>
+          ) : undefined}
+          {showRosterTab ? (
+            <button type="button" data-strip-extra="" className="sc-stage-roster-tab" aria-label={rosterLabel} title={rosterLabel} {...rosterTrigger}>
+              <LuUsers size={16} aria-hidden="true" />
+              <span className="sc-stage-roster-tab__label">{t('calls.share.roster.seeAll')}</span>
+              <span className="sc-stage-roster-tab__count">{people.length}</span>
+            </button>
+          ) : undefined}
+        </div>
+      )}
+      <ShareRoster
+        id={rosterId}
+        open={rosterShown}
+        people={people}
+        focusedId={focusedPerson?.id ?? null}
+        insideRef={stripRef}
+        onSelect={(id) => {
+          setFocus(personItem(id));
+          setRosterOpen(false);
+        }}
+        onClose={() => setRosterOpen(false)}
+      />
     </div>
   );
 }

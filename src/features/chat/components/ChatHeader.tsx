@@ -35,6 +35,10 @@ export function ChatHeader({ room, currentUserId, onBack, onOpenInfo }: ChatHead
   const canCall = call !== null && call.canCall(room);
   const groupCall = useGroupCall();
   const callBusy = groupCall.active || (call !== null && blocksNewCall(call.snapshot.state, room.id));
+  const liveCall = canCall ? groupCall.roomCall(room.id) : null;
+  const callLabel = liveCall ? t('calls.group.room.joinTitle') : t('chat.header.voiceCall');
+  const callFull = liveCall?.full ?? false;
+  const callDisabled = callBusy || callFull;
 
   const shareInviteLink = () => {
     void invite.createLink().then((link) => {
@@ -172,12 +176,12 @@ export function ChatHeader({ room, currentUserId, onBack, onOpenInfo }: ChatHead
         {canCall && call && (
           <>
             <button
-              onClick={() => call.startCall(room, 'voice')}
-              disabled={callBusy}
-              title={callBusy ? t('calls.alreadyInCall') : t('chat.header.voiceCall')}
-              aria-label={t('chat.header.voiceCall')}
+              onClick={() => (liveCall ? groupCall.join(liveCall.callId, liveCall.kind) : call.startCall(room, 'voice'))}
+              disabled={callDisabled}
+              title={callBusy ? t('calls.alreadyInCall') : callFull ? t('calls.group.room.titleFull') : callLabel}
+              aria-label={callLabel}
               className="sc-icon-btn sc-icon-btn--header"
-              style={{ width: '38px', height: '38px', ...(callBusy ? { filter: 'grayscale(1)', opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+              style={{ width: '38px', height: '38px', ...(callDisabled ? { filter: 'grayscale(1)', opacity: 0.45, cursor: 'not-allowed' } : {}) }}
             >
               <FaPhone size={15} />
             </button>

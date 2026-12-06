@@ -15,6 +15,7 @@ import type {
 import { ASSISTANT_USER_ID } from './assistant';
 import { openAvatarFile, type AvatarBinding } from './attachment-crypto';
 import { getCurrentIdentity, subscribeCurrentIdentity, type CurrentIdentity } from './current-identity';
+import { cancelProfilePhotoCacheWrites, forgetCachedProfilePhoto, readCachedProfilePhoto, writeCachedProfilePhoto, type CachedProfilePhotoSubject } from './profile-photo-cache';
 import {
   createProfileKeyEnvelope,
   deriveProfileKey,
@@ -66,8 +67,12 @@ interface RoomRecord {
 
 interface Photo {
   cacheKey: string;
+  tag: string;
   url: string;
+  blob: Blob;
 }
+
+type PhotoKind = 'user' | 'room';
 
 const MAX_POINTER_LENGTH = 4096;
 const MAX_ENVELOPE_LENGTH = 512;
@@ -205,8 +210,12 @@ function isInterested(key: string): boolean {
   return privateRoomsWith(key.slice('user:'.length)).some((roomId) => (interest.get(roomKey(roomId)) ?? 0) > 0);
 }
 
-function setPhoto(kind: 'user' | 'room', id: string, photo: Photo | null): void {
-  const store = kind === 'user' ? userPhotos : roomPhotos;
+function photoStore(kind: PhotoKind): Map<string, Photo> {
+  return kind === 'user' ? userPhotos : roomPhotos;
+}
+
+function setPhoto(kind: PhotoKind, id: string, photo: Photo | null): void {
+  const store = photoStore(kind);
   const previous = store.get(id);
   if (previous?.url === photo?.url) {
     return;
@@ -284,12 +293,12 @@ export function retainRoomPhoto(roomId: string): () => void {
   return retain(roomKey(roomId), () => {
     const room = rooms.get(roomId);
     if (room) {
-      resolveInterestedRoom(roomId, room);
+      resolveListedRoom(roomId, room);
     }
   });
 }
 
-async function downloadPhoto(pointer: PhotoPointer, binding: AvatarBinding): Promise<string | null> {
+async function downloadPhoto(pointer: PhotoPointer, binding: AvatarBinding): Promise<Blob | null> {
   if (!isAvatarStorageUrl(pointer.url)) {
     return null;
   }
@@ -298,11 +307,84 @@ async function downloadPhoto(pointer: PhotoPointer, binding: AvatarBinding): Pro
     if (!response.ok) {
       return null;
     }
-    const blob = await openAvatarFile(await response.arrayBuffer(), pointer.fileKey, binding, pointer.mime);
-    return blob ? URL.createObjectURL(blob) : null;
+    return await openAvatarFile(await response.arrayBuffer(), pointer.fileKey, binding, pointer.mime);
   } catch {
     return null;
   }
+}
+
+function userPhotoTag(encryptedAvatar: string, version: number): string {
+  return `${version}|${encryptedAvatar}`;
+}
+
+function roomPhotoTag(avatar: RoomEncryptedAvatar): string {
+  return `${avatar.keyId}|${avatar.encryptedAvatar}`;
+}
+
+function cacheSubject(kind: PhotoKind, id: string): CachedProfilePhotoSubject | null {
+  const ownerId = currentUserId();
+  return ownerId ? { ownerId, kind, id } : null;
+}
+
+function forgetCachedPhoto(kind: PhotoKind, id: string): void {
+  const subject = cacheSubject(kind, id);
+  if (subject) {
+    forgetCachedProfilePhoto(subject);
+  }
+}
+
+function rememberPhoto(kind: PhotoKind, id: string, tag: string, photo: Blob): void {
+  const subject = cacheSubject(kind, id);
+  if (subject) {
+    void writeCachedProfilePhoto(subject, tag, photo);
+  }
+}
+
+function showDecryptedPhoto(kind: PhotoKind, id: string, cacheKey: string, tag: string, photo: Blob): void {
+  setPhoto(kind, id, { cacheKey, tag, url: URL.createObjectURL(photo), blob: photo });
+}
+
+function keepSamePhoto(kind: PhotoKind, id: string, cacheKey: string, tag: string): boolean {
+  const current = photoStore(kind).get(id);
+  if (current?.cacheKey !== cacheKey) {
+    return false;
+  }
+  if (current.tag !== tag) {
+    current.tag = tag;
+    rememberPhoto(kind, id, tag, current.blob);
+  }
+  return true;
+}
+
+async function showCachedPhoto(kind: PhotoKind, id: string, tag: string, isCurrent: () => boolean): Promise<boolean> {
+  if (photoStore(kind).get(id)?.tag === tag) {
+    return true;
+  }
+  const subject = cacheSubject(kind, id);
+  if (!subject) {
+    return false;
+  }
+  const photo = await readCachedProfilePhoto(subject, tag);
+  if (!isCurrent()) {
+    return true;
+  }
+  if (!photo) {
+    return false;
+  }
+  if (photoStore(kind).get(id)?.tag !== tag) {
+    showDecryptedPhoto(kind, id, ['cached', kind, id, tag].join('\n'), tag, photo);
+  }
+  return true;
+}
+
+function showCachedUserPhoto(userId: string, record: UserRecord, encryptedAvatar: string): Promise<boolean> {
+  const generation = stateGeneration;
+  return showCachedPhoto('user', userId, userPhotoTag(encryptedAvatar, record.version), () => generation === stateGeneration && users.get(userId) === record);
+}
+
+function showCachedRoomPhoto(roomId: string, avatar: RoomEncryptedAvatar): Promise<boolean> {
+  const generation = stateGeneration;
+  return showCachedPhoto('room', roomId, roomPhotoTag(avatar), () => generation === stateGeneration && rooms.get(roomId)?.avatar === avatar);
 }
 
 async function ownSigningPublicKey(identity: CurrentIdentity): Promise<string> {
@@ -366,9 +448,20 @@ function roomPhotoCacheKey(roomId: string, pointer: PhotoPointer): string {
   return ['room', roomId, pointer.url, pointer.fileKey].join('\n');
 }
 
-function markFailed(key: string, kind: 'user' | 'room', id: string): void {
+function markFailed(key: string, kind: PhotoKind, id: string): void {
   failedAt.set(key, Date.now());
   setPhoto(kind, id, null);
+}
+
+function applyDownloadedPhoto(key: string, kind: PhotoKind, id: string, cacheKey: string, tag: string, photo: Blob | null): void {
+  if (!photo) {
+    markFailed(key, kind, id);
+    return;
+  }
+  if (photoStore(kind).get(id)?.tag !== tag) {
+    showDecryptedPhoto(kind, id, cacheKey, tag, photo);
+  }
+  rememberPhoto(kind, id, tag, photo);
 }
 
 async function resolveUser(key: string, userId: string): Promise<void> {
@@ -377,6 +470,9 @@ async function resolveUser(key: string, userId: string): Promise<void> {
   const identity = getCurrentIdentity();
   if (!record?.encryptedAvatar || userId === ASSISTANT_USER_ID || !identity) {
     setPhoto('user', userId, null);
+    return;
+  }
+  if (await showCachedUserPhoto(userId, record, record.encryptedAvatar)) {
     return;
   }
   const isSelf = userId === identity.userId;
@@ -401,21 +497,14 @@ async function resolveUser(key: string, userId: string): Promise<void> {
     return;
   }
   const cacheKey = userPhotoCacheKey(userId, pointer);
-  if (userPhotos.get(userId)?.cacheKey === cacheKey) {
+  if (keepSamePhoto('user', userId, cacheKey, userPhotoTag(record.encryptedAvatar, record.version))) {
     return;
   }
-  const url = await downloadPhoto(pointer, { kind: 'user', userId, version: pointer.fileVersion });
+  const photo = await downloadPhoto(pointer, { kind: 'user', userId, version: pointer.fileVersion });
   if (generation !== stateGeneration || users.get(userId) !== record) {
-    if (url) {
-      URL.revokeObjectURL(url);
-    }
     return;
   }
-  if (!url) {
-    markFailed(key, 'user', userId);
-    return;
-  }
-  setPhoto('user', userId, { cacheKey, url });
+  applyDownloadedPhoto(key, 'user', userId, cacheKey, userPhotoTag(record.encryptedAvatar, record.version), photo);
 }
 
 async function resolveRoom(key: string, roomId: string): Promise<void> {
@@ -425,6 +514,9 @@ async function resolveRoom(key: string, roomId: string): Promise<void> {
   const socket = activeSocket;
   if (!room || room.type !== 'group' || !avatar) {
     setPhoto('room', roomId, null);
+    return;
+  }
+  if (await showCachedRoomPhoto(roomId, avatar)) {
     return;
   }
   const roomKeyBytes = getRoomKeyGeneration(roomId, avatar.keyId) ?? (socket ? await ensureRoomKeyGeneration(socket, roomId, avatar.keyId) : null);
@@ -441,21 +533,14 @@ async function resolveRoom(key: string, roomId: string): Promise<void> {
     return;
   }
   const cacheKey = roomPhotoCacheKey(roomId, pointer);
-  if (roomPhotos.get(roomId)?.cacheKey === cacheKey) {
+  if (keepSamePhoto('room', roomId, cacheKey, roomPhotoTag(avatar))) {
     return;
   }
-  const url = await downloadPhoto(pointer, { kind: 'room', roomId });
+  const photo = await downloadPhoto(pointer, { kind: 'room', roomId });
   if (generation !== stateGeneration || rooms.get(roomId)?.avatar !== avatar) {
-    if (url) {
-      URL.revokeObjectURL(url);
-    }
     return;
   }
-  if (!url) {
-    markFailed(key, 'room', roomId);
-    return;
-  }
-  setPhoto('room', roomId, { cacheKey, url });
+  applyDownloadedPhoto(key, 'room', roomId, cacheKey, roomPhotoTag(avatar), photo);
 }
 
 async function resolveOnce(key: string): Promise<void> {
@@ -517,6 +602,7 @@ function updateUser(userId: string, encryptedAvatar: string | null, version: num
   if (!encryptedAvatar) {
     attempted.add(userKey(userId));
     failedAt.delete(userKey(userId));
+    forgetCachedPhoto('user', userId);
     setPhoto('user', userId, null);
     return;
   }
@@ -585,13 +671,16 @@ export function applyRoomSummary(summary: RoomSummary): void {
     if (room.avatar) {
       markDirty(roomKey(summary.id));
     } else {
+      if (room.type === 'group') {
+        forgetCachedPhoto('room', summary.id);
+      }
       setPhoto('room', summary.id, null);
     }
   }
   if (!previous || blockSignature(previous.blockedBy) !== blockSignature(room.blockedBy)) {
     notify({ kind: 'room', id: summary.id });
   }
-  resolveInterestedRoom(summary.id, room);
+  resolveListedRoom(summary.id, room);
   if (!applyingRoomList) {
     scheduleOwnEnvelope(summary.id);
   }
@@ -610,10 +699,7 @@ export function applyRoomSummaries(summaries: RoomSummary[]): void {
   scheduleAllOwnEnvelopes();
 }
 
-function resolveInterestedRoom(roomId: string, room: RoomRecord): void {
-  if ((interest.get(roomKey(roomId)) ?? 0) === 0) {
-    return;
-  }
+function resolveListedRoom(roomId: string, room: RoomRecord): void {
   if (room.type === 'group') {
     ensureResolved(roomKey(roomId));
     return;
@@ -640,7 +726,7 @@ export function applyRoomParticipants(roomId: string, participants: RoomParticip
     applyParticipant(roomId, room, participant);
   }
   notify({ kind: 'room', id: roomId });
-  resolveInterestedRoom(roomId, room);
+  resolveListedRoom(roomId, room);
   scheduleOwnEnvelope(roomId);
 }
 
@@ -649,6 +735,7 @@ export function forgetRoom(roomId: string): void {
     return;
   }
   verifiedOwnEnvelopes.delete(roomId);
+  forgetCachedPhoto('room', roomId);
   setPhoto('room', roomId, null);
   notify({ kind: 'room', id: roomId });
 }
@@ -684,6 +771,7 @@ export function handleRoomAvatarUpdated(payload: { roomId?: unknown; encryptedAv
     markDirty(roomKey(payload.roomId));
   } else {
     attempted.add(roomKey(payload.roomId));
+    forgetCachedPhoto('room', payload.roomId);
     setPhoto('room', payload.roomId, null);
   }
 }
@@ -1125,7 +1213,8 @@ export async function publishMyPhoto(pointer: PhotoPointer, version: number, pla
     socket.emit('user:set-avatar', { url: pointer.url, encryptedAvatar, profileKeyVersion: version });
     updateUser(me, encryptedAvatar, version);
     attempted.add(userKey(me));
-    setPhoto('user', me, { cacheKey: userPhotoCacheKey(me, userPointer), url: URL.createObjectURL(plaintext) });
+    const tag = userPhotoTag(encryptedAvatar, version);
+    showDecryptedPhoto('user', me, userPhotoCacheKey(me, userPointer), tag, plaintext);
     try {
       await confirmation.promise;
     } catch (error) {
@@ -1135,6 +1224,9 @@ export async function publishMyPhoto(pointer: PhotoPointer, version: number, pla
         markDirty(userKey(me));
       }
       throw error;
+    }
+    if (users.get(me)?.encryptedAvatar === encryptedAvatar) {
+      rememberPhoto('user', me, tag, plaintext);
     }
   });
 }
@@ -1203,9 +1295,11 @@ export async function publishRoomPhoto(roomId: string, pointer: PhotoPointer, pl
       'room:set-avatar',
     );
     socket.emit('room:set-avatar', { roomId, url: pointer.url, encryptedAvatar, keyId: generation.keyId });
-    room.avatar = { encryptedAvatar, keyId: generation.keyId };
+    const avatar = { encryptedAvatar, keyId: generation.keyId };
+    const tag = roomPhotoTag(avatar);
+    room.avatar = avatar;
     attempted.add(roomKey(roomId));
-    setPhoto('room', roomId, { cacheKey: roomPhotoCacheKey(roomId, pointer), url: URL.createObjectURL(plaintext) });
+    showDecryptedPhoto('room', roomId, roomPhotoCacheKey(roomId, pointer), tag, plaintext);
     try {
       await confirmation.promise;
     } catch (error) {
@@ -1215,6 +1309,9 @@ export async function publishRoomPhoto(roomId: string, pointer: PhotoPointer, pl
         markDirty(roomKey(roomId));
       }
       throw error;
+    }
+    if (rooms.get(roomId)?.avatar === avatar) {
+      rememberPhoto('room', roomId, tag, plaintext);
     }
   });
 }
@@ -1243,6 +1340,7 @@ export async function clearRoomPhoto(roomId: string): Promise<void> {
 
 export function resetProfilePhotos(): void {
   stateGeneration += 1;
+  cancelProfilePhotoCacheWrites();
   for (const photo of userPhotos.values()) {
     URL.revokeObjectURL(photo.url);
   }

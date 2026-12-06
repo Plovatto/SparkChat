@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type * as E2ee from '@lib/e2ee';
 import type * as ReactI18next from 'react-i18next';
 import type * as ShareMonitor from '../lib/share-monitor';
@@ -59,10 +59,12 @@ function remote(userId: string, patch: Partial<GroupRemoteMedia> = {}): GroupRem
   return { userId, audio: null, camera: null, screen: null, speaking: false, decrypting: true, ...NO_SHARE, ...patch };
 }
 
+const NAMES: Record<string, string> = { ana: 'Ana', me: 'Me' };
+
 function renderScreen(patch: GroupApiPatch = {}) {
   const group = fakeGroupApi(patch);
   const call = {
-    peerDisplay: (id: string | null) => (id ? { id, name: id === 'ana' ? 'Ana' : 'Me', avatar: 0 } : null),
+    peerDisplay: (id: string | null) => (id ? { id, name: NAMES[id] ?? '', avatar: 0 } : null),
     streamVolume: 1,
     setStreamVolume: vi.fn(),
     sharePreviewHidden: false,
@@ -155,7 +157,7 @@ describe('GroupCallScreen', () => {
   it('shows the avatar until the remote camera is live and the video once it unmutes', () => {
     const camera = mediaTrack('video', true);
     const { view } = renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [remote('ana', { camera: fakeStream(camera.track) })] } });
-    const tile = () => view.container.querySelectorAll('.sc-call-person')[1];
+    const tile = () => view.container.querySelectorAll('.sc-call-person')[0];
     expect(tile()?.getAttribute('data-video')).toBe('false');
     expect(tile()?.querySelector('video')).toBeNull();
     act(() => camera.unmute());
@@ -203,5 +205,58 @@ describe('GroupCallScreen', () => {
     view.unmount();
     renderScreen({ media: { screenSharing: false, screenStream: null } });
     expect(startShareMonitor).not.toHaveBeenCalled();
+  });
+
+  it('lays the call out like a one-to-one call with the room title pill, the route in the quality slot and the invite in the dock', () => {
+    const { group, view } = renderScreen({
+      snapshot: { topology: 'direct', participants: [participant('me'), participant('ana')] },
+      media: { quality: 3 },
+      api: { inviteTarget: { callId: 'call-1', kind: 'video' } },
+    });
+    const topbar = view.container.querySelector('.sc-call-topbar');
+    expect(topbar?.querySelector('.sc-call-topbar__name')?.textContent).toBe('Team');
+    expect(topbar?.querySelector('.sc-call-topbar__count')?.textContent).toContain('2');
+    const signal = topbar?.querySelector('.sc-call-topbar__quality');
+    expect(signal?.querySelector('[data-topology="direct"]')).not.toBeNull();
+    expect(signal?.querySelector('.sc-call-quality')).not.toBeNull();
+    expect(topbar?.querySelector('[aria-label="calls.group.invite.title"]')).toBeNull();
+    fireEvent.click(within(screen.getByRole('toolbar', { name: 'calls.group.controls' })).getByRole('button', { name: 'calls.group.invite.title' }));
+    expect(group.openInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists the other people first and the own tile last like the one-to-one screen', () => {
+    const { view } = renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] } });
+    const chips = [...view.container.querySelectorAll('.sc-call-name-chip')].map((chip) => chip.textContent);
+    expect(chips).toEqual(['Ana', 'calls.you']);
+  });
+
+  it('names a participant the viewer shares no chat with instead of showing an empty chip', () => {
+    const { view } = renderScreen({ snapshot: { participants: [participant('me'), participant('zoe')] } });
+    expect(view.container.querySelectorAll('.sc-call-name-chip')[0]?.textContent).toBe('calls.group.unknownParticipant');
+  });
+
+  it('names a participant the viewer shares no chat with by the nickname the server sends', () => {
+    const zoe = { ...participant('zoe'), nickname: 'Zoe', avatar: 3 };
+    const { view } = renderScreen({ snapshot: { participants: [participant('me'), zoe] } });
+    expect(view.container.querySelectorAll('.sc-call-name-chip')[0]?.textContent).toBe('Zoe');
+  });
+
+  it('lists every participant beside the shared screen', () => {
+    const screenVideo = mediaTrack('video');
+    const sharer = remote('ana', { screen: fakeStream(screenVideo.track) });
+    const zoe = { ...participant('zoe'), nickname: 'Zoe' };
+    renderScreen({ snapshot: { participants: [participant('me'), participant('ana'), zoe] }, media: { remotes: [sharer] } });
+    expect(screen.getByRole('button', { name: 'Ana' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Zoe' })).toBeTruthy();
+  });
+
+  it('shows a screen share on the same stage as a one-to-one call instead of the tile grid', () => {
+    const screenVideo = mediaTrack('video');
+    const sharer = remote('ana', { screen: fakeStream(screenVideo.track) });
+    const { view } = renderScreen({ snapshot: { participants: [participant('me'), participant('ana')] }, media: { remotes: [sharer] } });
+    expect(screen.getByRole('dialog').getAttribute('data-view')).toBe('share');
+    expect(view.container.querySelector('.sc-call-stage')).not.toBeNull();
+    expect(view.container.querySelector('.sc-group-grid')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ana' })).toBeTruthy();
   });
 });

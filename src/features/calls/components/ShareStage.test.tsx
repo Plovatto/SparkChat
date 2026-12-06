@@ -1,10 +1,14 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ShareStage, type ShareStageProps } from './ShareStage';
+import { ShareStage, type ShareStageProps, type StagePerson } from './ShareStage';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('@features/profile-photos/components/Avatar', () => ({
+  Avatar: () => <span data-testid="avatar" />,
 }));
 
 class FakeTrack extends EventTarget {
@@ -30,8 +34,7 @@ function props(stream: FakeStream, patch: Partial<ShareStageProps> = {}): ShareS
     local: false,
     title: 'Ada is sharing',
     detail: 'A window',
-    remote: { name: 'Ada', avatar: undefined, stream: null, speaking: false, muted: false },
-    self: null,
+    people: [{ id: 'ada', name: 'Ada', avatar: undefined, stream: null, speaking: false, muted: false, sharer: true }],
     myScreen: null,
     stageRef: createRef<HTMLDivElement>(),
     streamVideoRef: createRef<HTMLVideoElement>(),
@@ -120,8 +123,11 @@ describe('ShareStage self view', () => {
   }
 
   function selfVideo(facingMode?: string): HTMLVideoElement {
-    const self = { name: 'You', avatar: undefined, stream: camera(facingMode), speaking: false, muted: false };
-    render(<ShareStage {...props(new FakeStream(), { self })} />);
+    const people = [
+      { id: 'ada', name: 'Ada', avatar: undefined, stream: null, speaking: false, muted: false, sharer: true },
+      { id: 'me', name: 'You', avatar: undefined, stream: camera(facingMode), speaking: false, muted: false, self: true },
+    ];
+    render(<ShareStage {...props(new FakeStream(), { people })} />);
     return screen.getByRole('button', { name: 'calls.you' }).querySelector('video') as HTMLVideoElement;
   }
 
@@ -138,8 +144,8 @@ describe('ShareStage self view', () => {
   });
 
   it('shows the full camera frame and never mirrors the remote camera or the share', () => {
-    const remote = { name: 'Ada', avatar: undefined, stream: camera('user'), speaking: false, muted: false };
-    render(<ShareStage {...props(new FakeStream(), { remote })} />);
+    const people = [{ id: 'ada', name: 'Ada', avatar: undefined, stream: camera('user'), speaking: false, muted: false, sharer: true }];
+    render(<ShareStage {...props(new FakeStream(), { people })} />);
     const remoteVideo = screen.getByRole('button', { name: 'Ada' }).querySelector('video') as HTMLVideoElement;
     expect(remoteVideo.style.transform).toBe('');
     expect(remoteVideo.style.objectFit).toBe('contain');
@@ -149,5 +155,115 @@ describe('ShareStage self view', () => {
         expect(video.style.transform).toBe('');
       }
     }
+  });
+});
+
+describe('ShareStage group filmstrip', () => {
+  const names = ['me', 'ana', 'bob', 'cy', 'dan', 'eve'];
+
+  function group(speaking: string[] = []): StagePerson[] {
+    return names.map((id) => ({ id, name: id, avatar: undefined, stream: null, speaking: speaking.includes(id), muted: id === 'cy', self: id === 'me', sharer: id === 'ana' }));
+  }
+
+  const sizeProperties = [
+    { owner: HTMLElement.prototype, name: 'offsetHeight' },
+    { owner: HTMLElement.prototype, name: 'offsetWidth' },
+    { owner: Element.prototype, name: 'clientHeight' },
+    { owner: Element.prototype, name: 'clientWidth' },
+  ] as const;
+  const originalSizes = sizeProperties.map(({ owner, name }) => Object.getOwnPropertyDescriptor(owner, name));
+
+  function stubStripSize(name: string, value: (element: HTMLElement) => number) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return value(this);
+      },
+    });
+  }
+
+  function strip(): HTMLElement {
+    return document.querySelector('.sc-stage-tiles') as HTMLElement;
+  }
+
+  function tileNames(): string[] {
+    return Array.from(strip().querySelectorAll('.sc-call-tile:not(.sc-call-tile--more)'), (tile) => tile.getAttribute('aria-label') ?? '');
+  }
+
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
+    Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, writable: true, value: null });
+    const tileSize = (element: HTMLElement) => (element.hasAttribute('data-strip-extra') ? 30 : 100);
+    const stripSize = (element: HTMLElement) => (element.classList.contains('sc-stage-tiles') ? 430 : 0);
+    stubStripSize('offsetHeight', tileSize);
+    stubStripSize('offsetWidth', tileSize);
+    stubStripSize('clientHeight', stripSize);
+    stubStripSize('clientWidth', stripSize);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    sizeProperties.forEach(({ owner, name }, index) => {
+      Reflect.deleteProperty(HTMLElement.prototype, name);
+      const original = originalSizes[index];
+      if (original) {
+        Object.defineProperty(owner, name, original);
+      }
+    });
+  });
+
+  it('keeps the 1:1 strip without overflow tile or see all tab', () => {
+    render(<ShareStage {...props(new FakeStream(), { people: group().slice(0, 2) })} />);
+    expect(tileNames()).toEqual(['calls.you', 'ana']);
+    expect(screen.queryByRole('button', { name: 'calls.share.moreParticipants' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'calls.share.roster.open' })).toBeNull();
+  });
+
+  it('shows the tiles that fit, pins the local user and the sharer, and counts the rest', () => {
+    render(<ShareStage {...props(new FakeStream(), { people: group() })} />);
+    expect(tileNames()).toEqual(['calls.you', 'ana', 'bob']);
+    const more = screen.getByRole('button', { name: 'calls.share.moreParticipants' });
+    expect(more.textContent).toContain('+3');
+  });
+
+  it('promotes a hidden participant who starts speaking', () => {
+    const view = render(<ShareStage {...props(new FakeStream(), { people: group() })} />);
+    view.rerender(<ShareStage {...props(new FakeStream(), { people: group(['dan']) })} />);
+    expect(tileNames()).toEqual(['calls.you', 'ana', 'dan']);
+    expect(screen.getByRole('button', { name: 'calls.share.moreParticipants' }).textContent).toContain('+3');
+  });
+
+  it('opens the participant list from the overflow tile and the see all tab and closes it with Escape', () => {
+    render(<ShareStage {...props(new FakeStream(), { people: group(['bob']) })} />);
+    const tab = screen.getByRole('button', { name: 'calls.share.roster.open' });
+    fireEvent.click(screen.getByRole('button', { name: 'calls.share.moreParticipants' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelectorAll('li')).toHaveLength(names.length);
+    expect(screen.getByRole('button', { name: 'cy · calls.mutedBadge' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bob · calls.share.roster.speaking' })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'calls.share.roster.close' }));
+    expect(tab.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(tab.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the participant list while the stage is fullscreen', () => {
+    const base = props(new FakeStream(), { people: group() });
+    const view = render(<ShareStage {...base} />);
+    const tab = screen.getByRole('button', { name: 'calls.share.roster.open' });
+    fireEvent.click(tab);
+    expect(tab.getAttribute('aria-expanded')).toBe('true');
+
+    view.rerender(<ShareStage {...base} fullscreen={{ ...base.fullscreen, available: true, active: true }} />);
+    expect(tab.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('puts a participant picked from the list on the main stage', () => {
+    render(<ShareStage {...props(new FakeStream(), { people: group() })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'calls.share.roster.open' }));
+    fireEvent.click(screen.getByRole('button', { name: 'eve · calls.share.roster.micOn' }));
+    expect(document.querySelector('.sc-call-stage')?.getAttribute('data-focus')).toBe('person:eve');
+    expect(screen.getByRole('button', { name: 'calls.share.roster.open' }).getAttribute('aria-expanded')).toBe('false');
   });
 });

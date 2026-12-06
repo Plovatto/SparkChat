@@ -997,6 +997,12 @@
     "hangup": "Desligar",
       "group": {
         "return": "Voltar para a chamada",
+        "room": {
+          "title": "Chamada em andamento",
+          "titleFull": "Em chamada",
+          "join": "Juntar-se",
+          "joinTitle": "Juntar-se à chamada"
+        },
         "invite": {
           "title": "Adicionar pessoas",
           "loading": "Carregando…",
@@ -1018,6 +1024,7 @@
         "title": "Chamada em grupo",
         "joining": "Entrando…",
         "waitingKey": "Aguardando a chave de criptografia…",
+        "unknownParticipant": "Participante",
         "sfuFailed": "A conexão com o servidor de mídia falhou",
         "flipCamera": "Virar câmera",
         "route": {
@@ -1249,7 +1256,19 @@
       "streamVolume": "Volume da transmissão",
       "openWindow": "Abrir em nova janela",
       "hideParticipants": "Ocultar participantes",
-      "showParticipants": "Mostrar participantes"
+      "showParticipants": "Mostrar participantes",
+      "moreParticipants_one": "Mais {{count}} participante. Ver todos",
+      "moreParticipants_other": "Mais {{count}} participantes. Ver todos",
+      "roster": {
+        "seeAll": "Ver todos",
+        "open_one": "Ver todos os participantes ({{count}})",
+        "open_other": "Ver todos os participantes ({{count}})",
+        "title": "Participantes",
+        "close": "Fechar lista de participantes",
+        "presenting": "Apresentando",
+        "speaking": "Falando agora",
+        "micOn": "Microfone ligado"
+      }
     },
     "unstable": "Conexão instável",
     "you": "Você",

@@ -997,6 +997,12 @@
     "hangup": "Hang up",
       "group": {
         "return": "Return to the call",
+        "room": {
+          "title": "Call in progress",
+          "titleFull": "In a call",
+          "join": "Join",
+          "joinTitle": "Join the call"
+        },
         "invite": {
           "title": "Add people",
           "loading": "Loading…",
@@ -1018,6 +1024,7 @@
         "title": "Group call",
         "joining": "Joining…",
         "waitingKey": "Waiting for the encryption key…",
+        "unknownParticipant": "Participant",
         "sfuFailed": "The connection to the media server failed",
         "flipCamera": "Flip camera",
         "route": {
@@ -1249,7 +1256,19 @@
       "streamVolume": "Stream volume",
       "openWindow": "Open in a new window",
       "hideParticipants": "Hide participants",
-      "showParticipants": "Show participants"
+      "showParticipants": "Show participants",
+      "moreParticipants_one": "{{count}} more participant. See all",
+      "moreParticipants_other": "{{count}} more participants. See all",
+      "roster": {
+        "seeAll": "See all",
+        "open_one": "See all participants ({{count}})",
+        "open_other": "See all participants ({{count}})",
+        "title": "Participants",
+        "close": "Close participant list",
+        "presenting": "Presenting",
+        "speaking": "Speaking now",
+        "micOn": "Microphone on"
+      }
     },
     "unstable": "Unstable connection",
     "you": "You",

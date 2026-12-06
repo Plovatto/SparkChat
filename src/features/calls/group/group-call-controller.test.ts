@@ -223,6 +223,10 @@ let wake: string[];
 let browserWindow: EventTarget;
 let controllers: GroupCallController[];
 
+function sent() {
+  return socket.emissions.filter(({ event }) => event !== 'group-call:room-calls');
+}
+
 function engine(): FakeEngine {
   const current = engines.at(-1);
   if (!current) {
@@ -335,7 +339,7 @@ describe('local refusals', () => {
     const c = build({ isOneToOneLive: () => true });
     await c.start({ roomId: 'room-1', kind: 'video' });
     expect(c.getSnapshot().notice).toEqual({ kind: 'busy' });
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(tabs.held).toBe(false);
   });
 
@@ -347,7 +351,7 @@ describe('local refusals', () => {
     expect(c.getSnapshot().groupsEnabled).toBe(false);
     socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: true });
     expect(c.getSnapshot().groupsEnabled).toBe(true);
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
   });
 
   it('refuses when another tab owns the call', async () => {
@@ -355,7 +359,7 @@ describe('local refusals', () => {
     const c = build();
     await c.join(CALL_ID);
     expect(c.getSnapshot().notice).toEqual({ kind: 'other-tab' });
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(engines).toEqual([]);
     c.dismiss();
     expect(c.getSnapshot().notice).toBeNull();
@@ -473,7 +477,7 @@ describe('start and join', () => {
       created.snapshot = { ...EMPTY_MEDIA, failure: 'media-denied' };
     };
     const c = await joined();
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: null, media: { failure: 'media-denied' } });
     expect(engine().stopped).toBe(true);
     expect(tabs.released).toBe(true);
@@ -484,7 +488,7 @@ describe('start and join', () => {
       created.startResult = () => Promise.reject(new Error('no worker'));
     };
     const c = await joined();
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error' } });
     expect(tabs.released).toBe(true);
   });
@@ -501,7 +505,7 @@ describe('start and join', () => {
     gate.resolve();
     await pending;
     vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(engine().stopped).toBe(true);
     expect(c.getSnapshot().phase).toBe('ended');
   });
@@ -1231,7 +1235,7 @@ describe('upgrade from a one to one call', () => {
     socket.serverEmit('group-call:upgraded', upgraded);
     await flush();
     expect(engines).toEqual([]);
-    expect(socket.emissions).toEqual([]);
+    expect(sent()).toEqual([]);
     expect(c.getSnapshot().phase).toBe('idle');
   });
 
@@ -1261,5 +1265,67 @@ describe('upgrade from a one to one call', () => {
     expect(socket.emitted('group-call:leave')).toEqual([{ callId: CALL_ID }]);
     expect(c.getSnapshot()).toMatchObject({ phase: 'ended', notice: { kind: 'server-error' } });
     expect(engine().stopped).toBe(true);
+  });
+});
+
+describe('room calls', () => {
+  const STARTED_AT = '2026-12-06T10:00:00.000Z';
+  const roomCall = { callId: CALL_ID, kind: 'video', participants: ['bob', 'carol'], startedAt: STARTED_AT };
+
+  it('asks for the live room calls as soon as group calls are enabled, once per connection', () => {
+    build();
+    expect(socket.emitted('group-call:room-calls')).toHaveLength(1);
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: true });
+    socket.serverEmit('user:registered', {});
+    expect(socket.emitted('group-call:room-calls')).toHaveLength(1);
+  });
+
+  it('does not ask while group calls are disabled', () => {
+    build({}, { enabled: false });
+    socket.serverEmit('user:registered', {});
+    expect(socket.emitted('group-call:room-calls')).toEqual([]);
+  });
+
+  it('keeps one call per room from the status events and drops it when the call ends', () => {
+    const c = build();
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: roomCall });
+    socket.serverEmit('group-call:room-status', { roomId: 'room-2', call: { ...roomCall, kind: 'voice', participants: ['dave'] } });
+    expect([...c.roomCalls.getSnapshot().keys()]).toEqual(['room-1', 'room-2']);
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: { ...roomCall, participants: ['bob', 'carol', 'dave'] } });
+    expect(c.roomCalls.getSnapshot().get('room-1')?.participants).toEqual(['bob', 'carol', 'dave']);
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: null });
+    expect([...c.roomCalls.getSnapshot().keys()]).toEqual(['room-2']);
+  });
+
+  it('replaces everything with the answer to the request', () => {
+    const c = build();
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: roomCall });
+    socket.serverEmit('group-call:room-calls-result', { calls: [{ ...roomCall, roomId: 'room-9' }, { roomId: 'broken' }] });
+    expect([...c.roomCalls.getSnapshot().keys()]).toEqual(['room-9']);
+  });
+
+  it('forgets the room calls when the socket drops and asks again after it comes back', () => {
+    const c = build();
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: roomCall });
+    socket.disconnect();
+    expect(c.roomCalls.getSnapshot().size).toBe(0);
+    socket.reconnect();
+    socket.serverEmit('user:registered', {});
+    expect(socket.emitted('group-call:room-calls')).toHaveLength(2);
+  });
+
+  it('forgets the room calls when the server turns group calls off', () => {
+    const c = build();
+    socket.serverEmit('group-call:room-status', { roomId: 'room-1', call: roomCall });
+    socket.serverEmit('call:config', { enabled: true, relayAvailable: true, groups: false });
+    expect(c.roomCalls.getSnapshot().size).toBe(0);
+  });
+
+  it('joins an ongoing room call with the kind the room announced', async () => {
+    const c = build();
+    await c.join(CALL_ID, 'video');
+    expect(engine().startInputs[0]).toMatchObject({ callId: CALL_ID, kind: 'video' });
+    expect(c.getSnapshot().kind).toBe('video');
+    expect(socket.emitted('group-call:join')).toEqual([{ callId: CALL_ID, device: DEVICE }]);
   });
 });

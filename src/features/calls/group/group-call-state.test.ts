@@ -57,6 +57,26 @@ describe('readGroupCallState', () => {
     expect(readGroupCallState(payload)).toEqual({ ...PARSED, origin: 'private', roomId: null, kind: 'voice', topology: 'to-direct', epoch: 0, degrade: 'video-low', resumable: true });
   });
 
+  it('keeps the nickname and avatar the server sends for each participant', () => {
+    const payload = { ...STATE, participants: [{ ...alice, nickname: 'Alice', avatar: 4 }, { ...bob, nickname: 'Bob', avatar: 0 }] };
+    const participants = readGroupCallState(payload)?.participants;
+    expect(participants?.map(({ userId, nickname, avatar }) => [userId, nickname, avatar])).toEqual([
+      ['alice', 'Alice', 4],
+      ['bob', 'Bob', 0],
+    ]);
+  });
+
+  it('drops an empty, oversized or malformed nickname and avatar without rejecting the participant', () => {
+    const payload = {
+      ...STATE,
+      participants: [
+        { ...alice, nickname: '', avatar: -1 },
+        { ...bob, nickname: 'x'.repeat(65), avatar: 1.5 },
+      ],
+    };
+    expect(readGroupCallState(payload)).toEqual(PARSED);
+  });
+
   it('accepts a full call of eight participants', () => {
     expect(readGroupCallState({ ...STATE, participants: people(8) })?.participants).toHaveLength(8);
   });
