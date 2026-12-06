@@ -1424,3 +1424,32 @@
     transform: scale(1.12);
   }
 }
+
+@media (max-width: 419.98px) {
+  .sc-call-controls[data-density='compact'] {
+    gap: 6px;
+  }
+
+  .sc-call-controls[data-density='compact'] .sc-call-round {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sc-call-controls[data-density='compact'] .sc-call-round--danger {
+    width: 54px;
+  }
+
+  .sc-call-controls[data-density='tight'] {
+    gap: 4px;
+    padding: 5px;
+  }
+
+  .sc-call-controls[data-density='tight'] .sc-call-round {
+    width: 40px;
+    height: 40px;
+  }
+
+  .sc-call-controls[data-density='tight'] .sc-call-round--danger {
+    width: 50px;
+  }
+}
