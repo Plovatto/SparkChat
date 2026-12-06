@@ -48,6 +48,7 @@ import { isGifMimeType } from '@lib/media/media-type';
 import { getMessageStatus } from '@lib/message-status';
 import type { RoomSummary } from '@lib/socket';
 import { getOtherParticipant, getRoomDisplayName } from '../utils/room-display';
+import { RoomCallIndicator } from './RoomCallIndicator';
 import '../styles/room-call-preview.css';
 
 interface RoomListItemProps {
@@ -480,6 +481,7 @@ export const RoomListItem = memo(function RoomListItem({
             >
               {getRoomDisplayName(room, user.id)}
             </h6>
+            <RoomCallIndicator roomId={room.id} />
             {isFavorite && <FaStar size={12} color={theme.warning} className={animateFavorite ? 'sc-toggle-pop' : undefined} style={{ flexShrink: 0 }} />}
             {isMuted && (
               <FaBellSlash size={12} color={theme.textMuted} className={animateMuted ? 'sc-toggle-pop' : undefined} style={{ flexShrink: 0 }} title={t('rooms.muted')} />

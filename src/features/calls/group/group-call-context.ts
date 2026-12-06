@@ -3,6 +3,7 @@ import type { CallKind } from '@lib/e2ee/call-crypto';
 import type { RoomSummary } from '@lib/socket';
 import type { SimulcastLayer } from '../api/sfu-api';
 import { EMPTY_GROUP_SNAPSHOT, type GroupCallSnapshot, type GroupInviteTarget } from './group-call-controller';
+import type { GroupRoomCall } from './room-call-state';
 
 export const MAX_GROUP_CALL_PARTICIPANTS = 8;
 
@@ -12,7 +13,8 @@ export interface GroupCallApi {
   canStart: (room: RoomSummary) => boolean;
   roomTitle: (roomId: string | null) => string;
   start: (roomId: string, kind: CallKind) => void;
-  join: (callId: string) => void;
+  join: (callId: string, kind?: CallKind) => void;
+  roomCall: (roomId: string) => GroupRoomCall | null;
   decline: (callId: string) => void;
   leave: () => void;
   toggleMute: () => void;
@@ -40,6 +42,7 @@ const NOOP_API: GroupCallApi = {
   roomTitle: () => '',
   start: () => undefined,
   join: () => undefined,
+  roomCall: () => null,
   decline: () => undefined,
   leave: () => undefined,
   toggleMute: () => undefined,

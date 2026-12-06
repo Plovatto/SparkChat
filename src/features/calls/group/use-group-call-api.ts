@@ -4,10 +4,12 @@ import type { RoomSummary } from '@lib/socket';
 import { devicePrefs } from '../lib/call-settings';
 import { isMobileDevice } from '../lib/media-devices';
 import { EMPTY_GROUP_SNAPSHOT, type GroupCallController, type GroupInviteTarget } from './group-call-controller';
+import { NO_ROOM_CALLS } from './room-call-store';
 import { isGroupCallRoom, MAX_GROUP_CALL_PARTICIPANTS, type GroupCallApi } from './group-call-context';
 
 const noopSubscribe = () => () => undefined;
 const emptySnapshot = () => EMPTY_GROUP_SNAPSHOT;
+const noRoomCalls = () => NO_ROOM_CALLS;
 
 function flipByPreference(controller: GroupCallController, stream: MediaStream | null): Promise<void> {
   const current = stream?.getVideoTracks()[0]?.getSettings?.().facingMode ?? devicePrefs.get().facing;
@@ -24,6 +26,7 @@ interface Options {
 
 export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget }: Options): GroupCallApi {
   const snapshot = useSyncExternalStore(controller ? controller.subscribe : noopSubscribe, controller ? controller.getSnapshot : emptySnapshot);
+  const roomCalls = useSyncExternalStore(controller ? controller.roomCalls.subscribe : noopSubscribe, controller ? controller.roomCalls.getSnapshot : noRoomCalls);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [minimized, setMinimizedState] = useState(false);
   const { phase, callId, kind, origin, participants, groupsEnabled, available, supported } = snapshot;
@@ -66,11 +69,12 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
         setMinimizedState(false);
         void controller?.start({ roomId, kind });
       },
-      join: (callId) => {
+      join: (callId, kind) => {
         onEnter();
         setMinimizedState(false);
-        void controller?.join(callId);
+        void controller?.join(callId, kind);
       },
+      roomCall: (roomId) => roomCalls.get(roomId) ?? null,
       decline: (callId) => controller?.decline(callId),
       leave: () => controller?.leave(),
       toggleMute: () => controller?.setMuted(!media.muted),
@@ -103,5 +107,5 @@ export function useGroupCallApi({ controller, roomTitle, onEnter, oneToOneTarget
       minimized,
       setMinimized: setMinimizedState,
     };
-  }, [controller, snapshot, roomTitle, onEnter, inviteTarget, inviteOpen, closeInvite, minimized]);
+  }, [controller, snapshot, roomCalls, roomTitle, onEnter, inviteTarget, inviteOpen, closeInvite, minimized]);
 }

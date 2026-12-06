@@ -16,6 +16,7 @@ export function fakeGroupApi({ snapshot = {}, media = {}, api = {} }: GroupApiPa
     roomTitle: () => 'Team',
     start: vi.fn(),
     join: vi.fn(),
+    roomCall: () => null,
     decline: vi.fn(),
     leave: vi.fn(),
     toggleMute: vi.fn(),

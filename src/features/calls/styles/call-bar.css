@@ -309,3 +309,97 @@
     opacity: 1;
   }
 }
+
+.sc-livebar[data-static='true'] {
+  cursor: default;
+}
+
+.sc-livebar[data-static='true']:hover .sc-livebar__tint {
+  opacity: 0.26;
+}
+
+.sc-livebar__crowd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sc-livebar__faces {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px;
+}
+
+.sc-livebar__face {
+  display: inline-flex;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--sc-surface-elevated);
+}
+
+.sc-livebar__face + .sc-livebar__face {
+  margin-left: -8px;
+}
+
+.sc-livebar__people {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-livebar__join {
+  min-width: 40px;
+  height: 40px;
+  padding: 0 16px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--sc-gradient);
+  color: var(--sc-on-gradient);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--sc-accent) 35%, transparent);
+  transition: transform var(--sc-dur-fast) var(--sc-ease-standard), filter var(--sc-dur-fast) ease, opacity var(--sc-dur-fast) ease;
+}
+
+.sc-livebar__join:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.sc-livebar__join:focus-visible {
+  outline: 2px solid var(--sc-focus-ring, var(--sc-accent));
+  outline-offset: 2px;
+}
+
+.sc-livebar__join:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sc-livebar__join:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+}
+
+@media (max-width: 420px) {
+  .sc-livebar__join {
+    padding: 0 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-livebar__join {
+    transition: none;
+  }
+}
