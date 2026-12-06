@@ -1,10 +1,10 @@
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeStream, fakeTrack } from '../../../test/fake-media';
 import { GroupTile } from './GroupTile';
 
 vi.mock('@features/profile-photos/components/Avatar', () => ({
-  Avatar: () => <span data-testid="avatar" />,
+  Avatar: ({ userId, avatarIndex }: { userId?: string | null; avatarIndex?: number }) => <span data-testid="avatar" data-user={userId ?? ''} data-avatar={avatarIndex ?? ''} />,
 }));
 
 vi.mock('./call-hooks', () => ({
@@ -91,5 +91,24 @@ describe('GroupTile live video', () => {
       vi.advanceTimersByTime(600);
     });
     expect(live(view)).toBe('false');
+  });
+});
+
+describe('GroupTile identity', () => {
+  it('labels the tile with the participant name and resolves the photo and preset avatar by user id', () => {
+    const view = render(<GroupTile userId="ana" name="Ana" avatar={6} video={null} speaking={false} muted index={0} />);
+    expect(view.container.querySelector('.sc-call-name-chip')?.textContent).toBe('Ana');
+    expect(view.container.querySelector('.sc-call-name-chip__muted')).not.toBeNull();
+    const avatars = screen.getAllByTestId('avatar');
+    expect(avatars.length).toBeGreaterThan(0);
+    for (const avatar of avatars) {
+      expect(avatar.getAttribute('data-user')).toBe('ana');
+      expect(avatar.getAttribute('data-avatar')).toBe('6');
+    }
+  });
+
+  it('marks the own tile like the one-to-one self tile', () => {
+    const view = render(<GroupTile userId="me" name="You" avatar={undefined} video={null} speaking={false} muted={false} self index={1} />);
+    expect(view.container.querySelector('.sc-call-person--self')).not.toBeNull();
   });
 });

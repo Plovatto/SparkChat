@@ -1018,6 +1018,7 @@
         "title": "Chamada em grupo",
         "joining": "Entrando…",
         "waitingKey": "Aguardando a chave de criptografia…",
+        "unknownParticipant": "Participante",
         "sfuFailed": "A conexão com o servidor de mídia falhou",
         "flipCamera": "Virar câmera",
         "route": {
