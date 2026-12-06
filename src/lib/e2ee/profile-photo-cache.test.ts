@@ -24,6 +24,11 @@ function rawRecords(): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('sparkchat-profile-photos');
     request.onsuccess = () => {
+      if (!request.result.objectStoreNames.contains('photos')) {
+        request.result.close();
+        resolve([]);
+        return;
+      }
       const all = request.result.transaction('photos', 'readonly').objectStore('photos').getAll();
       all.onsuccess = () => {
         request.result.close();

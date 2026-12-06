@@ -72,7 +72,7 @@ describe('GroupCallBar', () => {
 
   it('attaches under the chat header and yields the floating bar', () => {
     const registerStatusBar = vi.fn(() => () => undefined);
-    const call = { hasStatusBar: false, registerStatusBar, snapshot: EMPTY_CALL_SNAPSHOT, minimized: false } as unknown as CallApi;
+    const call = { hasStatusBar: false, registerStatusBar, snapshot: EMPTY_CALL_SNAPSHOT, minimized: false, peerDisplay: () => null } as unknown as CallApi;
     const group = fakeGroupApi({ api: { minimized: true } });
     const { container } = render(
       <CallContext value={call}>

@@ -82,7 +82,7 @@ describe('clearLocalAccountData', () => {
     expect(ACCOUNT_INDEXED_DB_NAMES).toEqual(['sparkchat-e2ee', 'sparkchat-recovery-files', 'sparkchat-notify', 'sparkchat-device-key', 'sparkchat-profile-photos']);
     expect(calls.slice(0, 2).sort()).toEqual(['clearGifMediaCache', 'clearGifStatusCache']);
     expect(calls.slice(2, 4).sort()).toEqual(['clearIdentity', 'clearRoomKeys']);
-    expect(calls.slice(4).sort()).toEqual(['delete:sparkchat-device-key', 'delete:sparkchat-e2ee', 'delete:sparkchat-notify', 'delete:sparkchat-recovery-files']);
+    expect(calls.slice(4).sort()).toEqual(['delete:sparkchat-device-key', 'delete:sparkchat-e2ee', 'delete:sparkchat-notify', 'delete:sparkchat-profile-photos', 'delete:sparkchat-recovery-files']);
   });
 
   it('removes account and room keys but keeps device preferences', async () => {
