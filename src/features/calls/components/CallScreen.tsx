@@ -507,8 +507,10 @@ export function CallScreen({ videoRef, shareAudioRef, shareMonitorRef }: CallScr
             local={localStage}
             title={localStage ? t('calls.share.yourScreen') : t('calls.share.peerTitle', { name: peerName })}
             detail={localStage ? ownSurfaceText : peerSurfaceText}
-            remote={{ name: peerName, avatar, photo: peerPhoto, stream: remoteCamera ? remoteCameraVideo : null, speaking: remoteSpeaking, muted: snapshot.remoteMuted }}
-            self={{ name: t('calls.you'), avatar: meAvatar === undefined ? undefined : AVATARS[meAvatar], photo: myPhoto, stream: selfVideo, speaking: localSpeaking, muted: snapshot.muted }}
+            people={[
+              { id: (peer ? state.peerId : null) ?? '', name: peerName, avatar: peer?.avatar, stream: remoteCamera ? remoteCameraVideo : null, speaking: remoteSpeaking, muted: snapshot.remoteMuted, sharer: !localStage },
+              { id: me.id ?? '', name: t('calls.you'), avatar: meAvatar, stream: selfVideo, speaking: localSpeaking, muted: snapshot.muted, self: true },
+            ]}
             myScreen={layout.localScreenTile ? snapshot.localScreenStream : null}
             stageRef={stageRef}
             streamVideoRef={screenRef}

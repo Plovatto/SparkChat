@@ -1250,7 +1250,19 @@
       "streamVolume": "Volume da transmissão",
       "openWindow": "Abrir em nova janela",
       "hideParticipants": "Ocultar participantes",
-      "showParticipants": "Mostrar participantes"
+      "showParticipants": "Mostrar participantes",
+      "moreParticipants_one": "Mais {{count}} participante. Ver todos",
+      "moreParticipants_other": "Mais {{count}} participantes. Ver todos",
+      "roster": {
+        "seeAll": "Ver todos",
+        "open_one": "Ver todos os participantes ({{count}})",
+        "open_other": "Ver todos os participantes ({{count}})",
+        "title": "Participantes",
+        "close": "Fechar lista de participantes",
+        "presenting": "Apresentando",
+        "speaking": "Falando agora",
+        "micOn": "Microfone ligado"
+      }
     },
     "unstable": "Conexão instável",
     "you": "Você",
