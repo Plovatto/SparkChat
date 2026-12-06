@@ -997,6 +997,12 @@
     "hangup": "Desligar",
       "group": {
         "return": "Voltar para a chamada",
+        "room": {
+          "title": "Chamada em andamento",
+          "titleFull": "Em chamada",
+          "join": "Juntar-se",
+          "joinTitle": "Juntar-se à chamada"
+        },
         "invite": {
           "title": "Adicionar pessoas",
           "loading": "Carregando…",

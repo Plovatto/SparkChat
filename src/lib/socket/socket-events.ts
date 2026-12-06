@@ -392,6 +392,22 @@ export interface GroupCallStatePayload {
   resumable?: true;
 }
 
+export interface GroupRoomCallWire {
+  callId: string;
+  kind: CallKindWire;
+  participants: string[];
+  startedAt: string;
+}
+
+export interface GroupRoomStatusPayload {
+  roomId: string;
+  call: GroupRoomCallWire | null;
+}
+
+export interface GroupRoomCallsResultPayload {
+  calls: Array<GroupRoomCallWire & { roomId: string }>;
+}
+
 export interface GroupCallIncomingPayload {
   callId: string;
   origin: GroupCallOriginWire;
@@ -528,6 +544,8 @@ export interface ServerToClientEvents {
   'group-call:candidates-result': (payload: { callId: string; userIds: string[] }) => void;
   'group-call:invite-update': (payload: { callId: string; inviteeId: string; outcome: GroupCallInviteOutcomeWire }) => void;
   'group-call:availability': (payload: { available: boolean }) => void;
+  'group-call:room-status': (payload: GroupRoomStatusPayload) => void;
+  'group-call:room-calls-result': (payload: GroupRoomCallsResultPayload) => void;
 }
 
 export interface ClientToServerEvents {
@@ -660,4 +678,5 @@ export interface ClientToServerEvents {
   'group-call:invite': (payload: { callId: string; inviteeId: string; envelope: string; device: string; clientTempId?: string }) => void;
   'group-call:candidates': (payload: { callId: string }) => void;
   'group-call:availability': () => void;
+  'group-call:room-calls': () => void;
 }

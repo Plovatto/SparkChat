@@ -1188,7 +1188,7 @@ export function ChatArea({ room, rooms, user, onBack, onInfoColumnChange }: Chat
     <div className="chat-area-layout" style={{ height: '100%', display: 'flex', background: theme.canvas, overflow: 'hidden' }}>
       <div className="chat-area-column" style={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
         <ChatHeader key={room.id} room={room} currentUserId={user.id} onBack={onBack} onOpenInfo={() => setIsInfoOpen(true)} />
-        <CallStatusBar />
+        <CallStatusBar room={room} />
         <ContactKeyBanner key={`${room.id}-key-trust`} room={room} currentUserId={user.id} />
 
         <div aria-live="polite" className="sc-sr-only">

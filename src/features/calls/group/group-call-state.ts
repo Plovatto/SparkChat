@@ -12,7 +12,7 @@ import type {
 import { SFU_TRACK_KINDS } from '../api/sfu-api';
 import { readGroupMediaState, type GroupMediaState } from '../lib/media-state';
 
-const MAX_PARTICIPANTS = 8;
+export const MAX_PARTICIPANTS = 8;
 const MAX_NICKNAME_LENGTH = 64;
 
 const ORIGINS: Record<GroupCallOriginWire, true> = { room: true, private: true };

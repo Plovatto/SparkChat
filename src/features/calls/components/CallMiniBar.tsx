@@ -1,20 +1,27 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LuPhone, LuVideo } from 'react-icons/lu';
+import type { RoomSummary } from '@lib/socket';
 import { formatCallDuration } from '@lib/format';
 import { useCall, useLocalSpeaking } from '../call-context';
 import { GroupCallBar } from './GroupCallBar';
 import { LiveBar } from './LiveBar';
+import { RoomCallBanner } from './RoomCallBanner';
 
 interface CallMiniBarProps {
   attached?: boolean;
 }
 
-export function CallStatusBar() {
+interface CallStatusBarProps {
+  room?: RoomSummary;
+}
+
+export function CallStatusBar({ room }: CallStatusBarProps) {
   return (
     <>
       <CallMiniBar attached />
       <GroupCallBar attached />
+      {room && <RoomCallBanner room={room} />}
     </>
   );
 }

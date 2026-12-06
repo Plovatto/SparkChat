@@ -997,6 +997,12 @@
     "hangup": "Hang up",
       "group": {
         "return": "Return to the call",
+        "room": {
+          "title": "Call in progress",
+          "titleFull": "In a call",
+          "join": "Join",
+          "joinTitle": "Join the call"
+        },
         "invite": {
           "title": "Add people",
           "loading": "Loading…",
