@@ -52,39 +52,41 @@ export function AvatarPicker({
       aria-labelledby={labelledBy}
       style={{ '--sc-avatar-picker-delay': `${entranceDelayMs}ms`, maxHeight: panelMaxHeight ? `${panelMaxHeight}px` : undefined } as CSSProperties}
     >
-      <PhotoPickerTile
-        size={tileSize}
-        iconSize={iconSize}
-        photoUrl={photoUrl}
-        isSelected={isPhotoSelected}
-        isBusy={isPhotoBusy}
-        onChoose={onChoosePhoto}
-        onSelect={onSelectPhoto}
-        onRemove={onRemovePhoto}
-        onView={onViewPhoto}
-        className="sc-avatar-picker__tile sc-avatar-picker__photo"
-        style={{ width: '100%', maxWidth: `${tileSize}px`, '--sc-avatar-picker-i': 0 } as CSSProperties}
-      />
-      {SELECTABLE_AVATARS.map(({ avatar, index }, position) => {
-        const IconComponent = avatar.icon;
-        const isSelected = !isPhotoSelected && selectedAvatar === index;
+      <div className="sc-avatar-picker__grid">
+        <PhotoPickerTile
+          size={tileSize}
+          iconSize={iconSize}
+          photoUrl={photoUrl}
+          isSelected={isPhotoSelected}
+          isBusy={isPhotoBusy}
+          onChoose={onChoosePhoto}
+          onSelect={onSelectPhoto}
+          onRemove={onRemovePhoto}
+          onView={onViewPhoto}
+          className="sc-avatar-picker__tile sc-avatar-picker__photo"
+          style={{ width: '100%', maxWidth: `${tileSize}px`, '--sc-avatar-picker-i': 0 } as CSSProperties}
+        />
+        {SELECTABLE_AVATARS.map(({ avatar, index }, position) => {
+          const IconComponent = avatar.icon;
+          const isSelected = !isPhotoSelected && selectedAvatar === index;
 
-        return (
-          <button
-            type="button"
-            key={avatar.name}
-            onClick={() => onSelectAvatar(index)}
-            data-selected={isSelected}
-            aria-pressed={isSelected}
-            title={translate(`avatars.${avatar.name}`)}
-            aria-label={translate(`avatars.${avatar.name}`)}
-            className="sc-avatar-picker__tile sc-avatar-picker__option"
-            style={{ maxWidth: `${tileSize}px`, '--sc-avatar-picker-i': Math.min(position + 1, MAX_STAGGER_INDEX) } as CSSProperties}
-          >
-            <IconComponent size={iconSize} />
-          </button>
-        );
-      })}
+          return (
+            <button
+              type="button"
+              key={avatar.name}
+              onClick={() => onSelectAvatar(index)}
+              data-selected={isSelected}
+              aria-pressed={isSelected}
+              title={translate(`avatars.${avatar.name}`)}
+              aria-label={translate(`avatars.${avatar.name}`)}
+              className="sc-avatar-picker__tile sc-avatar-picker__option"
+              style={{ maxWidth: `${tileSize}px`, '--sc-avatar-picker-i': Math.min(position + 1, MAX_STAGGER_INDEX) } as CSSProperties}
+            >
+              <IconComponent size={iconSize} />
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
