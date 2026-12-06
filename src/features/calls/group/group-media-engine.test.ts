@@ -437,6 +437,21 @@ describe('group media engine direct screen', () => {
     await flush();
     expect(bob()?.camera).toBeNull();
   });
+
+  it('never shows a received screen before the server says the participant is sharing', async () => {
+    const { engine, direct } = await onDirect();
+    engine.applyState({ ...direct2, participants: direct2.participants.map((participant) => ({ ...participant, media: null })) });
+    const screen = stream(fakeTrack('video'));
+    direct().options.onRemoteScreen(screen);
+    await flush();
+    const bob = () => engine.getSnapshot().remotes.find((entry) => entry.userId === 'bob');
+
+    expect(bob()?.screen).toBeNull();
+
+    engine.applyState(stateOf('direct', 2, {}, { bob: { screen: true } }));
+    await flush();
+    expect(bob()?.screen).toBe(screen);
+  });
 });
 
 describe('group media engine topology', () => {
