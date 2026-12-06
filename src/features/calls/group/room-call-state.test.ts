@@ -74,12 +74,13 @@ describe('readRoomCalls', () => {
 });
 
 describe('sameRoomCall', () => {
-  const base = readRoomCall(CALL, 'room-1');
+  const parsed = (payload: unknown) => readRoomCall(payload, 'room-1') ?? undefined;
+  const base = parsed(CALL);
 
   it('compares the call and the people in it', () => {
-    expect(sameRoomCall(base, readRoomCall(CALL, 'room-1'))).toBe(true);
-    expect(sameRoomCall(base, readRoomCall({ ...CALL, participants: ['bia', 'ana'] }, 'room-1'))).toBe(false);
-    expect(sameRoomCall(base, readRoomCall({ ...CALL, participants: ['ana'] }, 'room-1'))).toBe(false);
+    expect(sameRoomCall(base, parsed(CALL))).toBe(true);
+    expect(sameRoomCall(base, parsed({ ...CALL, participants: ['bia', 'ana'] }))).toBe(false);
+    expect(sameRoomCall(base, parsed({ ...CALL, participants: ['ana'] }))).toBe(false);
     expect(sameRoomCall(base, undefined)).toBe(false);
   });
 });

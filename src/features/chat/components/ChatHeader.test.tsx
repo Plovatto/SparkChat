@@ -16,10 +16,13 @@ vi.mock('@features/profile-photos/components/Avatar', () => ({
   Avatar: ({ children }: { children?: React.ReactNode }) => <span data-testid="avatar">{children}</span>,
 }));
 
-const calls = vi.hoisted(() => ({
-  call: null as { canCall: () => boolean; snapshot: { state: object }; startCall: (room: unknown, kind: string) => void } | null,
-  group: { active: false } as { active: boolean; roomCall?: (roomId: string) => unknown; join?: (callId: string, kind: string) => void },
-}));
+const calls = vi.hoisted(() => {
+  const mocks: {
+    call: { canCall: () => boolean; snapshot: { state: object }; startCall: (room: unknown, kind: string) => void } | null;
+    group: { active: boolean; roomCall?: (roomId: string) => unknown; join?: (callId: string, kind: string) => void };
+  } = { call: null, group: { active: false } };
+  return mocks;
+});
 
 vi.mock('@features/calls', () => ({
   useOptionalCall: () => calls.call,

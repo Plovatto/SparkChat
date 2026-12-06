@@ -135,7 +135,7 @@ describe('RoomCallBanner', () => {
 
   it('takes the slot under the chat header through the status bar', () => {
     const group = fakeGroupApi({ snapshot: { phase: 'idle', callId: null }, api: { roomCall: () => liveCall(['ana']) } });
-    const call = { hasStatusBar: false, registerStatusBar: vi.fn(() => () => undefined), snapshot: EMPTY_CALL_SNAPSHOT, minimized: false } as unknown as CallApi;
+    const call = { hasStatusBar: false, registerStatusBar: vi.fn(() => () => undefined), snapshot: EMPTY_CALL_SNAPSHOT, minimized: false, peerDisplay: () => null } as unknown as CallApi;
     render(
       <CallContext value={call}>
         <GroupCallContext value={group}>
