@@ -79,7 +79,7 @@ describe('clearLocalAccountData', () => {
     const deleteDatabase = stubIndexedDb('success');
     await clearLocalAccountData();
     expect(deleteDatabase.mock.calls.map(([name]) => name)).toEqual([...ACCOUNT_INDEXED_DB_NAMES]);
-    expect(ACCOUNT_INDEXED_DB_NAMES).toEqual(['sparkchat-e2ee', 'sparkchat-recovery-files', 'sparkchat-notify', 'sparkchat-device-key']);
+    expect(ACCOUNT_INDEXED_DB_NAMES).toEqual(['sparkchat-e2ee', 'sparkchat-recovery-files', 'sparkchat-notify', 'sparkchat-device-key', 'sparkchat-profile-photos']);
     expect(calls.slice(0, 2).sort()).toEqual(['clearGifMediaCache', 'clearGifStatusCache']);
     expect(calls.slice(2, 4).sort()).toEqual(['clearIdentity', 'clearRoomKeys']);
     expect(calls.slice(4).sort()).toEqual(['delete:sparkchat-device-key', 'delete:sparkchat-e2ee', 'delete:sparkchat-notify', 'delete:sparkchat-recovery-files']);

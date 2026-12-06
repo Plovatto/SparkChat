@@ -3,10 +3,17 @@ import { clearGifStatusCache } from '@features/gifs/utils/gif-status-cache';
 import { clearLocalPushSubscription } from '@features/pwa/lib/push-subscription';
 import { DEVICE_KEY_DB_NAME, resetDeviceKeyCache } from '@lib/api/device-key';
 import { clearIdentity, clearRoomKeys } from '@lib/e2ee';
+import { PROFILE_PHOTO_CACHE_DB_NAME } from '@lib/e2ee/profile-photo-cache';
 import { clearNotificationIcons } from '@features/profile-photos/lib/notification-icon-cache';
 import { clearStoredSession } from '../api/session-storage';
 
-export const ACCOUNT_INDEXED_DB_NAMES: readonly string[] = ['sparkchat-e2ee', 'sparkchat-recovery-files', 'sparkchat-notify', DEVICE_KEY_DB_NAME];
+export const ACCOUNT_INDEXED_DB_NAMES: readonly string[] = [
+  'sparkchat-e2ee',
+  'sparkchat-recovery-files',
+  'sparkchat-notify',
+  DEVICE_KEY_DB_NAME,
+  PROFILE_PHOTO_CACHE_DB_NAME,
+];
 export const DELETE_DATABASE_TIMEOUT_MS = 3000;
 
 export function deleteIndexedDatabase(name: string, timeoutMs = DELETE_DATABASE_TIMEOUT_MS): Promise<void> {
