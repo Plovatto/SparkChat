@@ -289,7 +289,7 @@ export class GroupCallController {
 
   endOtherDeviceCall(): void {
     const other = this.snapshot.otherDevice;
-    if (!other || this.session) {
+    if (!other || this.session || this.preparing) {
       return;
     }
     this.deps.socket.emit('group-call:leave', { callId: other.callId, force: true });

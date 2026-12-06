@@ -1417,6 +1417,16 @@ describe('call on another device', () => {
     expect(c.getSnapshot()).toMatchObject({ phase: 'active', otherDevice: null });
   });
 
+  it('never leaves the call on the other device while moving it here', async () => {
+    const c = await seenElsewhere();
+
+    const moving = c.transferHere();
+    c.endOtherDeviceCall();
+    await moving;
+
+    expect(socket.emitted('group-call:leave')).toEqual([]);
+  });
+
   it('respects the one call per tab rule and the local refusals when moving the call here', async () => {
     tabs.claimable = false;
     const c = await seenElsewhere();
