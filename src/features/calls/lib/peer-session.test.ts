@@ -1296,6 +1296,12 @@ describe('codec preferences', () => {
     expect(screenAudioCodecs(capabilities('audio')).map((codec) => codec.mimeType)).toEqual(['audio/opus']);
   });
 
+  it('receives the screen only as vp8 on a phone and keeps the full order when vp8 is missing', () => {
+    expect(screenVideoCodecs(capabilities('video'), true).map((codec) => codec.mimeType)).toEqual(['video/VP8', 'video/rtx']);
+    const withoutVp8 = capabilities('video').filter((codec) => codec.mimeType !== 'video/VP8');
+    expect(screenVideoCodecs(withoutVp8, true)).toEqual(screenVideoCodecs(withoutVp8));
+  });
+
   it('keeps a compact camera subset in the browser order plus the repair codecs, so a resent offer stays small', () => {
     expect(cameraVideoCodecs(capabilities('video')).map((codec) => `${codec.mimeType} ${codec.sdpFmtpLine ?? ''}`.trim())).toEqual([
       'video/VP8',
