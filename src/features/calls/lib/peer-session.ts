@@ -385,12 +385,13 @@ function compactVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
   return primary.some((codec) => !isAv1(codec)) ? primary : [];
 }
 
-export function screenVideoCodecs(codecs: readonly RTCRtpCodec[]): RTCRtpCodec[] {
+export function screenVideoCodecs(codecs: readonly RTCRtpCodec[], mobile = false): RTCRtpCodec[] {
   const primary = compactVideoCodecs(codecs);
   if (primary.length === 0) {
     return [];
   }
-  const ordered = [...primary].sort((a, b) => SCREEN_CODEC_ORDER.indexOf(mimeOf(a)) - SCREEN_CODEC_ORDER.indexOf(mimeOf(b)));
+  const vp8 = primary.filter((codec) => mimeOf(codec) === 'video/vp8');
+  const ordered = mobile && vp8.length > 0 ? vp8 : [...primary].sort((a, b) => SCREEN_CODEC_ORDER.indexOf(mimeOf(a)) - SCREEN_CODEC_ORDER.indexOf(mimeOf(b)));
   return [...ordered, ...codecs.filter((codec) => mimeOf(codec) === 'video/rtx')];
 }
 
@@ -676,7 +677,7 @@ export class PeerSession {
     const video = this.deps.codecCapabilities('video');
     this.preferCodecs(this.transceiversOf('audio')[0], preferredAudioCodecs(audio));
     this.preferCodecs(this.cameraTransceiver(), cameraVideoCodecs(video));
-    this.preferCodecs(this.screenTransceiver(), screenVideoCodecs(video));
+    this.preferCodecs(this.screenTransceiver(), screenVideoCodecs(video, this.options.mobile));
     this.preferCodecs(this.screenAudioTransceiver(), screenAudioCodecs(audio));
   }
 
