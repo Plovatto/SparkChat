@@ -69,9 +69,11 @@ export class FakePeer implements PeerSessionLike {
   }
   loadLevels: number[] = [];
   shareLoadLevels: number[] = [];
-  setLoadLevel(level: number, shareLevel: number = level): Promise<void> {
+  shareFits: number[] = [];
+  setLoadLevel(level: number, shareLevel: number = level, shareFit = 0): Promise<void> {
     this.loadLevels.push(level);
     this.shareLoadLevels.push(shareLevel);
+    this.shareFits.push(shareFit);
     return Promise.resolve();
   }
   keyFrameRequests = 0;
