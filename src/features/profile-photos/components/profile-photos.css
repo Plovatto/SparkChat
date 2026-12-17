@@ -44,8 +44,8 @@
 }
 
 .sc-avatar-view-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--sc-focus-ring);
+  outline: 3px solid var(--sc-focus-ring);
+  outline-offset: 2px;
 }
 
 .sc-photo-tile {

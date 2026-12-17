@@ -182,7 +182,7 @@ export function ReactorsSheet({ isOpen, initialEmoji, reactions, participants, c
               const participant = participants.find((entry) => entry.id === reaction.userId);
               const content = (
                 <>
-                  <Avatar userId={reaction.userId} avatarIndex={participant?.avatar} tone="soft" size={38} iconSize={18} />
+                  <Avatar userId={reaction.userId} avatarIndex={participant?.avatar} tone="soft" size={38} iconSize={18} photoTrigger={isMine ? 'nested' : 'button'} />
                   <span className="sc-reactors-row__name">
                     {reactorName(reaction.userId, participants, currentUserId)}
                     {isMine && <small>{t('chat.reactions.tapToRemove')}</small>}

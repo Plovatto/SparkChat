@@ -327,6 +327,7 @@ export function Sidebar({
             className="sc-header-avatar"
             style={{ boxShadow: theme.shadowSm }}
             title={t('sidebar.editProfile')}
+            photoTrigger="none"
           >
             <FaCircle
               size={13}

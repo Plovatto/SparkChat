@@ -230,11 +230,11 @@ export function ForwardMessageModal({ isOpen, onClose, rooms, currentUserId, mes
                 style={staggerStyle(2 + Math.min(index, MAX_STAGGERED_ROWS))}
               >
                 {room.type === 'group' ? (
-                  <Avatar roomId={room.id} icon={FaUsers} tone="soft" size={32} iconSize={14} />
+                  <Avatar roomId={room.id} icon={FaUsers} tone="soft" size={32} iconSize={14} photoTrigger="nested" />
                 ) : otherUser && AVATARS[otherUser.avatar] ? (
-                  <Avatar userId={otherUser.id} avatarIndex={otherUser.avatar} tone="soft" size={32} iconSize={15} />
+                  <Avatar userId={otherUser.id} avatarIndex={otherUser.avatar} tone="soft" size={32} iconSize={15} photoTrigger="nested" />
                 ) : (
-                  <Avatar userId={otherUser?.id} icon={FaComments} tone="soft" size={32} iconSize={14} />
+                  <Avatar userId={otherUser?.id} icon={FaComments} tone="soft" size={32} iconSize={14} photoTrigger="nested" />
                 )}
 
                 <div className="sc-forward-row__text">
