@@ -18,6 +18,7 @@ import { canReactToMessage } from '../utils/reactions';
 import { getFileTypeIcon } from '../utils/get-file-type-icon';
 import { hasDisplayableLinkPreviewImage } from '../utils/link-preview-target';
 import { renderRichText } from '../utils/rich-text';
+import { closeOpenFence } from '../utils/text-blocks';
 import { resolveSenderAvatar } from '../utils/sender-avatar';
 import { truncateLongText } from '../utils/truncate-long-text';
 import { AudioMessageContent, type CurrentAudioRef } from './AudioMessageContent';
@@ -218,7 +219,7 @@ export const MessageBubble = memo(function MessageBubble({
   const content = contentTranslation.text || originalContent;
   const caption = captionTranslation.text || message.caption;
   const truncatedContent = message.type === 'text' && !isExpanded ? truncateLongText(content) : null;
-  const displayContent = truncatedContent ?? content;
+  const displayContent = truncatedContent === null ? content : closeOpenFence(truncatedContent);
   const linkPreview = message.type === 'text' ? message.linkPreview : undefined;
   const hasLinkPreview = Boolean(linkPreview);
   const hasFlushLinkPreview = Boolean(linkPreview && hasDisplayableLinkPreviewImage(linkPreview.imageUrl));
@@ -259,7 +260,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   const textBlock = (text: ReactNode, withReadMore: boolean) => (
     <div className="sc-bubble-text">
-      <p style={MESSAGE_TEXT_STYLE}>
+      <div style={MESSAGE_TEXT_STYLE}>
         {text}
         {withReadMore && truncatedContent !== null && (
           <>
@@ -278,7 +279,7 @@ export const MessageBubble = memo(function MessageBubble({
           </>
         )}
         {!isBadgeVisible && <MessageMetaSpacer isOwn={isOwn} />}
-      </p>
+      </div>
       {meta('inline')}
     </div>
   );

@@ -1,5 +1,5 @@
 const URL_PATTERN = /https?:\/\/[^\s<>"']{1,2048}/i;
-const TRAILING_URL_PUNCTUATION = new Set([')', ']', '.', ',', '!', '?']);
+const TRAILING_URL_PUNCTUATION = new Set([')', ']', '.', ',', '!', '?', '*', '~']);
 
 function trimTrailingPunctuation(url: string): string {
   let end = url.length;
