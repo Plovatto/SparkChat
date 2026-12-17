@@ -65,12 +65,11 @@ describe('Avatar', () => {
     expect(html).not.toContain('blob:user');
   });
 
-  it('becomes a view button only when a photo exists and a handler is provided', () => {
-    const onPhotoClick = vi.fn();
-    expect(renderToStaticMarkup(<Avatar userId="u1" size={42} iconSize={20} onPhotoClick={onPhotoClick} />)).not.toContain('<button');
+  it('becomes a view button whenever a photo exists', () => {
+    expect(renderToStaticMarkup(<Avatar userId="u1" size={42} iconSize={20} />)).not.toContain('<button');
 
     photos.user.set('u1', 'blob:photo');
-    const html = renderToStaticMarkup(<Avatar userId="u1" size={42} iconSize={20} onPhotoClick={onPhotoClick} />);
+    const html = renderToStaticMarkup(<Avatar userId="u1" size={42} iconSize={20} />);
     expect(html).toContain('<button');
     expect(html).toContain('aria-label="profilePhotos.view"');
   });

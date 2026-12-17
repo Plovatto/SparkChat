@@ -5,10 +5,11 @@ import type { MediaViewerItem } from '@features/chat/components/media-viewer/med
 
 interface ProfilePhotoViewerProps {
   photoUrl: string | null;
+  zIndex?: number;
   onClose: () => void;
 }
 
-export function ProfilePhotoViewer({ photoUrl, onClose }: ProfilePhotoViewerProps) {
+export function ProfilePhotoViewer({ photoUrl, zIndex, onClose }: ProfilePhotoViewerProps) {
   const { t } = useTranslation();
   const title = t('profilePhotos.viewerTitle');
   const downloadName = t('profilePhotos.downloadName');
@@ -36,5 +37,5 @@ export function ProfilePhotoViewer({ photoUrl, onClose }: ProfilePhotoViewerProp
     [photoUrl, title, downloadName],
   );
 
-  return <MediaViewer isOpen={photoUrl !== null} items={items} startIndex={0} onClose={onClose} />;
+  return <MediaViewer isOpen={photoUrl !== null} items={items} startIndex={0} zIndex={zIndex} onClose={onClose} />;
 }

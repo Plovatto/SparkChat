@@ -262,7 +262,7 @@ export function ShareStage({ stream, local, title, detail, people, myScreen, sta
             <button key="more" type="button" data-strip-tile="" className="sc-call-tile sc-call-tile--more" aria-label={moreLabel} title={moreLabel} style={{ '--tile-index': film.visible.length } as CSSProperties} {...rosterTrigger}>
               <span className="sc-stage-more__faces" aria-hidden="true">
                 {hiddenPeople.slice(0, MORE_FACES).map((person) => (
-                  <StageAvatar key={person.id} person={person} size={30} className="sc-stage-more__face" />
+                  <StageAvatar key={person.id} person={person} size={30} className="sc-stage-more__face" photoTrigger="none" />
                 ))}
               </span>
               <span className="sc-stage-more__count" aria-hidden="true">

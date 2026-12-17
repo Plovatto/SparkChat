@@ -221,7 +221,7 @@ export function NewChatModal({ isOpen, onClose, rooms = [], currentUserId }: New
                         setError('');
                       }}
                     >
-                      <Avatar userId={contact.id} avatarIndex={contact.avatar} size={24} iconSize={12} />
+                      <Avatar userId={contact.id} avatarIndex={contact.avatar} size={24} iconSize={12} photoTrigger="nested" />
                       <span className="sc-newchat-chip__name">{contact.nickname}</span>
                     </button>
                   ))}

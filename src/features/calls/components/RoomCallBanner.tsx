@@ -35,7 +35,7 @@ export function RoomCallBanner({ room }: RoomCallBannerProps) {
     const member = room.participants.find((participant) => participant.id === userId);
     return (
       <span key={userId} className="sc-livebar__face" title={member?.nickname}>
-        <Avatar userId={userId} avatarIndex={member?.avatar} size={FACE_SIZE_PX} iconSize={11} />
+        <Avatar userId={userId} avatarIndex={member?.avatar} size={FACE_SIZE_PX} iconSize={11} photoTrigger="nested" />
       </span>
     );
   });

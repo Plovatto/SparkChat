@@ -1,12 +1,14 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import type { IconType } from 'react-icons';
 import { useTranslation } from 'react-i18next';
 import { AVATARS, AVATAR_ICON_COLOR } from '@features/auth/constants/avatars';
 import { useTheme } from '@features/theme';
 import { useRoomPhoto, useUserPhoto } from '../index';
+import { openProfilePhoto } from '../lib/photo-viewer';
 import './profile-photos.css';
 
 export type AvatarTone = 'gradient' | 'soft' | 'solid';
+export type AvatarPhotoTrigger = 'button' | 'nested' | 'none';
 
 export interface AvatarProps {
   userId?: string | null;
@@ -24,6 +26,7 @@ export interface AvatarProps {
   viewLabel?: string;
   onClick?: () => void;
   onPhotoClick?: (photoUrl: string) => void;
+  photoTrigger?: AvatarPhotoTrigger;
   children?: ReactNode;
 }
 
@@ -67,6 +70,7 @@ export function Avatar({
   viewLabel,
   onClick,
   onPhotoClick,
+  photoTrigger = 'button',
   children,
 }: AvatarProps) {
   const { t } = useTranslation();
@@ -105,21 +109,26 @@ export function Avatar({
     </>
   );
 
-  if (photo && onPhotoClick) {
+  if (photo && photoTrigger !== 'none') {
     const label = viewLabel ?? t('profilePhotos.view');
-    return (
-      <button
-        type="button"
-        className={`sc-avatar-view-btn${className ? ` ${className}` : ''}`}
-        style={baseStyle}
-        title={title ?? label}
-        aria-label={label}
-        data-has-photo="true"
-        onClick={(event) => {
-          event.stopPropagation();
+    const viewProps = {
+      className: `sc-avatar-view-btn${className ? ` ${className}` : ''}`,
+      style: baseStyle,
+      title: title ?? label,
+      'data-has-photo': 'true',
+      onClick: (event: MouseEvent<HTMLElement>) => {
+        event.stopPropagation();
+        if (onPhotoClick) {
           onPhotoClick(photo);
-        }}
-      >
+        } else {
+          openProfilePhoto({ userId: userId ?? null, roomId: roomId ?? null }, event.currentTarget);
+        }
+      },
+    };
+    return photoTrigger === 'nested' ? (
+      <span {...viewProps}>{content}</span>
+    ) : (
+      <button type="button" aria-label={label} {...viewProps}>
         {content}
       </button>
     );

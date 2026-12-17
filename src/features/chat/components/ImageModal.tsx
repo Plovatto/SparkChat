@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type WheelEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { FaChevronLeft, FaChevronRight, FaDownload, FaMinus, FaPlus, FaTimes } from 'react-icons/fa';
 import { useTranslation } from 'react-i18next';
@@ -11,6 +11,7 @@ import { MOTION_DURATION_MS, usePresence } from '@features/motion';
 import type { MessageFileMeta } from '@lib/socket';
 import { toLocalMediaUrl } from '../utils/safe-media-url';
 import { MEDIA_VIEWER_BACKDROP_STYLE, MEDIA_VIEWER_CHROME_STYLE, MEDIA_VIEWER_CONTENT_SHADOW, MEDIA_VIEWER_DIVIDER_STYLE } from './media-viewer-styles';
+import { useViewerZoom } from './media-viewer/useViewerZoom';
 
 interface ImageModalProps {
   isOpen: boolean;
@@ -23,10 +24,6 @@ interface ImageModalProps {
   onClose: () => void;
 }
 
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3;
-const ZOOM_STEP = 0.2;
-
 const NAV_BUTTON_STYLE: CSSProperties = {
   position: 'fixed',
   top: '50%',
@@ -38,7 +35,6 @@ const NAV_BUTTON_STYLE: CSSProperties = {
 
 export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, fileMetas, startIndex = 0, onClose }: ImageModalProps) {
   const { t } = useTranslation();
-  const [zoom, setZoom] = useState(1);
   const [currentIndex, setCurrentIndex] = useState(startIndex);
   const [resolvedSrc, setResolvedSrc] = useState<Record<string, string>>({});
   const { isPresent, isExiting } = usePresence(isOpen, MOTION_DURATION_MS.fast);
@@ -46,6 +42,14 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
   const backdropDismissProps = useBackdropDismiss(onClose);
   useBackLayer(isOpen, onClose);
   const hasMultiple = images.length > 1;
+  const { zoom, isZoomed, zoomIn, zoomOut, reset: resetZoom, mediaStyle, stageProps, frameProps } = useViewerZoom({
+    enabled: true,
+    onSwipe: (step) => {
+      if (hasMultiple) {
+        (step === 1 ? goToNext : goToPrevious)();
+      }
+    },
+  });
 
   if (isOpen && images.length > 0) {
     lastImagesRef.current = images;
@@ -54,19 +58,19 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
   useEffect(() => {
     if (isOpen) {
       setCurrentIndex(startIndex);
-      setZoom(1);
+      resetZoom();
     }
-  }, [isOpen, startIndex]);
+  }, [isOpen, startIndex, resetZoom]);
 
   const goToPrevious = useCallback(() => {
-    setZoom(1);
+    resetZoom();
     setCurrentIndex((previous) => (previous - 1 + images.length) % images.length);
-  }, [images.length]);
+  }, [images.length, resetZoom]);
 
   const goToNext = useCallback(() => {
-    setZoom(1);
+    resetZoom();
     setCurrentIndex((previous) => (previous + 1) % images.length);
-  }, [images.length]);
+  }, [images.length, resetZoom]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -119,21 +123,10 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
   const exitClassName = isExiting ? ' is-exiting' : '';
   const chromeClassName = isExiting ? 'sc-anim-fade-out' : 'sc-anim-media-chrome-in';
 
-  const handleZoomIn = () => setZoom((previous) => Math.min(previous + ZOOM_STEP, MAX_ZOOM));
-  const handleZoomOut = () => setZoom((previous) => Math.max(previous - ZOOM_STEP, MIN_ZOOM));
-
   const handleDownload = () => {
     const fileMeta = fileMetas?.[currentIndex] ?? null;
     const fileName = fileNames?.[currentIndex] ?? fileMeta?.name ?? t('chat.message.defaultImageName');
     void downloadMessageMedia({ content: currentRaw, roomId, messageId: messageIds?.[currentIndex], fileMeta, fileName, messageType: 'image' });
-  };
-
-  const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0) {
-      handleZoomIn();
-    } else {
-      handleZoomOut();
-    }
   };
 
   return createPortal(
@@ -170,7 +163,7 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
             padding: '6px',
           }}
         >
-          <OverlayIconButton onClick={handleZoomOut} title={t('chat.viewer.zoomOut')}>
+          <OverlayIconButton onClick={zoomOut} title={t('chat.viewer.zoomOut')}>
             <FaMinus />
           </OverlayIconButton>
 
@@ -187,7 +180,7 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
             {Math.round(zoom * 100)}%
           </div>
 
-          <OverlayIconButton onClick={handleZoomIn} title={t('chat.viewer.zoomIn')}>
+          <OverlayIconButton onClick={zoomIn} title={t('chat.viewer.zoomIn')}>
             <FaPlus />
           </OverlayIconButton>
 
@@ -262,8 +255,10 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            touchAction: 'none',
           }}
-          onWheel={handleWheel}
+          {...stageProps}
+          {...frameProps}
         >
           {currentSrc ? (
             <img
@@ -277,16 +272,11 @@ export function ImageModal({ isOpen, images, fileNames, roomId, messageIds, file
                 objectFit: 'contain',
                 borderRadius: '16px',
                 boxShadow: MEDIA_VIEWER_CONTENT_SHADOW,
-                transform: `scale(${zoom})`,
-                transition: 'transform var(--sc-dur-normal) var(--sc-ease-spring-soft)',
-                cursor: 'grab',
+                ...mediaStyle,
+                transition: frameProps['data-gesturing'] ? 'none' : 'transform var(--sc-dur-normal) var(--sc-ease-spring-soft)',
+                cursor: isZoomed ? 'grab' : undefined,
               }}
-              onMouseDown={(event) => {
-                event.currentTarget.style.cursor = 'grabbing';
-              }}
-              onMouseUp={(event) => {
-                event.currentTarget.style.cursor = 'grab';
-              }}
+              draggable={false}
             />
           ) : currentUnavailable ? (
             <p style={{ margin: 0, color: '#fff', textAlign: 'center' }}>{t('chat.message.mediaNotLoaded')}</p>

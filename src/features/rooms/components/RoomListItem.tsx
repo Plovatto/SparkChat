@@ -446,7 +446,7 @@ export const RoomListItem = memo(function RoomListItem({
           {isChecked ? <FaCheckSquare size={18} color={theme.accentText} /> : <FaSquare size={18} color={theme.borderStrong} />}
         </div>
       )}
-      <Avatar {...avatar} size={48} style={{ boxShadow: theme.shadowSm }}>
+      <Avatar {...avatar} size={48} style={{ boxShadow: theme.shadowSm }} photoTrigger={isSelectionMode ? 'none' : 'nested'}>
         {online && (
           <FaCircle
             size={20}

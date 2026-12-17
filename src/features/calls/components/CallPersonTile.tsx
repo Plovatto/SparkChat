@@ -32,7 +32,7 @@ interface CallPersonAvatarProps {
 export function CallAura({ userId, avatarIndex, icon }: CallPersonAvatarProps) {
   return (
     <span className="sc-call-aura" aria-hidden="true">
-      <Avatar userId={userId} avatarIndex={avatarIndex} icon={icon} size={8} iconSize={1} className="sc-call-aura__fill" style={FLUID_SIZE} />
+      <Avatar userId={userId} avatarIndex={avatarIndex} icon={icon} size={8} iconSize={1} className="sc-call-aura__fill" style={FLUID_SIZE} photoTrigger="none" />
     </span>
   );
 }

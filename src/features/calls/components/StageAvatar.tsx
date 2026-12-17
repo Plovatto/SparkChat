@@ -1,5 +1,5 @@
 import { LuUser } from 'react-icons/lu';
-import { Avatar } from '@features/profile-photos/components/Avatar';
+import { Avatar, type AvatarPhotoTrigger } from '@features/profile-photos/components/Avatar';
 
 export interface StagePerson {
   id: string;
@@ -13,6 +13,6 @@ export interface StagePerson {
   waiting?: string | undefined;
 }
 
-export function StageAvatar({ person, size, className = 'sc-stage-avatar' }: { person: StagePerson; size: number; className?: string }) {
-  return <Avatar userId={person.id || null} avatarIndex={person.avatar} icon={person.avatar === undefined ? LuUser : undefined} size={size} iconSize={Math.round(size / 2)} className={className} />;
+export function StageAvatar({ person, size, className = 'sc-stage-avatar', photoTrigger = 'nested' }: { person: StagePerson; size: number; className?: string; photoTrigger?: AvatarPhotoTrigger }) {
+  return <Avatar userId={person.id || null} avatarIndex={person.avatar} icon={person.avatar === undefined ? LuUser : undefined} size={size} iconSize={Math.round(size / 2)} className={className} photoTrigger={photoTrigger} />;
 }

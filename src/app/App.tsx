@@ -31,7 +31,7 @@ import {
 } from '@features/notifications';
 import { CallProvider } from '@features/calls';
 import { KeyTransparencyBanner } from '@features/key-transparency';
-import { PendingPhotoFailedToast, queuePendingMyPhoto } from '@features/profile-photos';
+import { PendingPhotoFailedToast, ProfilePhotoHost, queuePendingMyPhoto } from '@features/profile-photos';
 import { emitPushUnsubscribeForLogout, InstallSheet, PwaCallBridge, PwaOnboardingCard, UpdateToast, useNotificationMirror, usePwaChatShell } from '@features/pwa';
 import { useHelpOpener } from '@features/assistant/help-targets';
 import { GroupRemovedToast, NewChatModal, Sidebar, useMutedRooms, useRooms } from '@features/rooms';
@@ -275,6 +275,7 @@ function AuthGate({
       <KeyTransparencyBanner />
       <PendingPhotoFailedToast />
       <GroupRemovedToast />
+      <ProfilePhotoHost />
       {splash.mounted && <LoadingScreen theme={theme} leaving={splash.leaving} />}
     </AppBackground>
   );
