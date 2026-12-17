@@ -66,7 +66,7 @@ function renderComposer(overrides: Partial<Parameters<typeof MessageInput>[0]> =
       {...overrides}
     />,
   );
-  return { onSend, onTyping, input: screen.getByTestId<HTMLInputElement>('message-input') };
+  return { onSend, onTyping, input: screen.getByTestId<HTMLTextAreaElement>('message-input') };
 }
 
 async function flushTimers() {
@@ -99,6 +99,50 @@ describe('MessageInput composer', () => {
     expect(screen.queryByTestId('attach-button')).toBeNull();
     fireEvent.change(input, { target: { value: '' } });
     expect(screen.queryByTestId('attach-button')).not.toBeNull();
+  });
+
+  it('keeps line breaks, sends with Enter and leaves Shift+Enter for a new line', () => {
+    const { input, onSend } = renderComposer();
+    const text = ['one', '', '  two'].join(String.fromCharCode(10));
+    fireEvent.change(input, { target: { value: text } });
+    expect(input.value).toBe(text);
+
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ text }));
+  });
+
+  it('keeps the line break before a chosen mention', () => {
+    const { input } = renderComposer({ mentionCandidates: [{ id: 'u-ana', nickname: 'ana' }] });
+    fireEvent.change(input, { target: { value: 'Hi\n@an' } });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(input.value).toBe('Hi\n@ana ');
+  });
+
+  it('does not send while a composition is being confirmed', () => {
+    const { input, onSend } = renderComposer();
+    fireEvent.change(input, { target: { value: 'text' } });
+
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('pastes formatted text as markdown', () => {
+    const insertText = vi.fn(() => true);
+    document.execCommand = insertText;
+    const { input } = renderComposer();
+
+    const wasNotPrevented = fireEvent.paste(input, {
+      clipboardData: { items: [], getData: (type: string) => ({ 'text/html': '<p>a <b>b</b></p>', 'text/plain': 'a b' })[type] ?? '' },
+    });
+
+    expect(wasNotPrevented).toBe(false);
+    expect(insertText).toHaveBeenCalledWith('insertText', false, 'a **b**');
   });
 
   it('inserts the picked emoji at the caret and keeps the input focused', async () => {

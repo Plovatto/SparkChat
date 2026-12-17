@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import { useAppLanguage } from '@lib/i18n/app-i18n';
 import { useAudioRecorder, type AudioRecordingResult } from '../hooks/useAudioRecorder';
 import { useLinkPreview, type LinkPreviewStatus } from '../hooks/useLinkPreview';
 import type { ComposerLinkPreview } from '../utils/composer-link-preview';
+import { formattedPaste } from '../utils/pasted-text';
 import { LinkPreviewCard } from './LinkPreviewCard';
 import { PendingAttachmentTile } from './PendingAttachmentTile';
 import '../styles/composer.css';
@@ -78,7 +80,8 @@ interface MessageInputProps {
   auth: SessionAuth;
 }
 
-const MENTION_QUERY_PATTERN = /(?:^|\s)@([\p{L}\p{N}_]*)$/u;
+const IME_KEY_CODE = 229;
+const MENTION_QUERY_PATTERN = /(^|\s)@([\p{L}\p{N}_]*)$/u;
 const MENTION_SUGGESTION_LIMIT = 5;
 const COMPACT_COMPOSER_QUERY = '(max-width: 420px)';
 const DOCUMENT_ACCEPT = '.pdf,.mp4,.webm,.mov,.avi,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt,.csv';
@@ -310,7 +313,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   const [shouldAutoFocus] = useState(
     () => typeof window === 'undefined' || !window.matchMedia || !window.matchMedia('(pointer: coarse)').matches,
   );
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const { isRecording, recordingTime, audioLevels, startRecording, stopRecording, cancelRecording } =
     useAudioRecorder();
@@ -328,6 +331,21 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   const [limitNotice, setLimitNotice] = useState(0);
   const [isPillShaking, setIsPillShaking] = useState(false);
   const isCompactComposer = useMediaQuery(COMPACT_COMPOSER_QUERY);
+  const [isMultiline, setIsMultiline] = useState(false);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) {
+      return;
+    }
+    input.style.height = '';
+    const singleLineHeight = input.clientHeight;
+    const needsMoreLines = message !== '' && input.scrollHeight > singleLineHeight;
+    if (needsMoreLines) {
+      input.style.height = `${input.scrollHeight}px`;
+    }
+    setIsMultiline(needsMoreLines);
+  }, [message, isCompactComposer, isRecording]);
 
   const closeEmojiPicker = useCallback(() => {
     setIsEmojiPickerOpen(false);
@@ -384,7 +402,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     }
 
     const match = value.slice(0, cursorPosition).match(MENTION_QUERY_PATTERN);
-    setMentionQuery(match ? (match[1] ?? '') : null);
+    setMentionQuery(match ? (match[2] ?? '') : null);
     setMentionActiveIndex(0);
   };
 
@@ -393,9 +411,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     const cursorPosition = input?.selectionStart ?? message.length;
     const beforeCursor = message.slice(0, cursorPosition);
     const afterCursor = message.slice(cursorPosition);
-    const replacedBeforeCursor = beforeCursor.replace(MENTION_QUERY_PATTERN, (matched) =>
-      matched.startsWith(' ') ? ` @${nickname} ` : `@${nickname} `,
-    );
+    const replacedBeforeCursor = beforeCursor.replace(MENTION_QUERY_PATTERN, (_matched, prefix: string) => `${prefix}@${nickname} `);
 
     setMessage(replacedBeforeCursor + afterCursor);
     setMentionQuery(null);
@@ -406,8 +422,15 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     }, 0);
   };
 
-  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === IME_KEY_CODE) {
+      return;
+    }
     if (mentionQuery === null || filteredMentionCandidates.length === 0) {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        event.currentTarget.form?.requestSubmit();
+      }
       return;
     }
 
@@ -417,7 +440,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setMentionActiveIndex((previous) => (previous - 1 + filteredMentionCandidates.length) % filteredMentionCandidates.length);
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       const candidate = filteredMentionCandidates[mentionActiveIndex];
       if (candidate) {
@@ -464,7 +487,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     addPendingAttachments(files);
   };
 
-  const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData?.items ?? [])
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
       .map((item) => item.getAsFile())
@@ -473,6 +496,12 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     if (files.length > 0) {
       event.preventDefault();
       addPendingAttachments(files);
+      return;
+    }
+
+    const formatted = formattedPaste(event.clipboardData);
+    if (formatted !== null && document.execCommand?.('insertText', false, formatted)) {
+      event.preventDefault();
     }
   };
 
@@ -665,6 +694,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
         />
         <div
           className="sc-composer-pill"
+          data-multiline={isMultiline || undefined}
           data-disabled={isBlocked || undefined}
           data-shake={isPillShaking || undefined}
           onAnimationEnd={(event) => {
@@ -722,9 +752,10 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
             </div>
           )}
           <EmojiButton isOpen={isEmojiPickerOpen && !isBlocked} disabled={isBlocked} title={blockedTitle ?? undefined} onToggle={toggleEmojiPicker} />
-          <input
+          <textarea
             ref={inputRef}
-            type="text"
+            rows={1}
+            enterKeyHint="send"
             value={message}
             onChange={(event) => {
               const composerText = event.target.value;
