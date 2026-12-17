@@ -3,7 +3,7 @@ import { isSameDay } from 'date-fns';
 import { useTranslation } from 'react-i18next';
 import { FaArrowDown, FaBan, FaCheck, FaComments, FaExclamationTriangle, FaTimes } from 'react-icons/fa';
 import { Spinner } from '@components/common/Spinner';
-import { INFO_COLUMN_MIN_WIDTH_PX, minWidthQuery } from '@constants/breakpoints';
+import { minWidthQuery, SPLIT_LAYOUT_MIN_WIDTH_PX } from '@constants/breakpoints';
 import type { User } from '@features/auth';
 import type { AssistantButton } from '@lib/assistant/assistant-card';
 import { useHelpOpener } from '@features/assistant/help-targets';
@@ -393,7 +393,7 @@ export function ChatArea({ room, rooms, user, onBack, onInfoColumnChange }: Chat
     setIsInfoOpen(true);
   }, []);
   useHelpOpener('appearance', room ? openAppearanceFromHelp : null);
-  const isInfoInline = useMediaQuery(minWidthQuery(INFO_COLUMN_MIN_WIDTH_PX));
+  const isInfoInline = useMediaQuery(minWidthQuery(SPLIT_LAYOUT_MIN_WIDTH_PX));
   const isInfoColumnOpen = isInfoOpen && isInfoInline && room !== null;
 
   useEffect(() => {

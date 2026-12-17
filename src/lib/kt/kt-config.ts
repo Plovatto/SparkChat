@@ -78,10 +78,6 @@ export function markKtDisabled(socket: AppSocket): void {
   flushWaiters(socket, null);
 }
 
-export function isKtDisabled(socket: AppSocket): boolean {
-  return disabledSockets.has(socket);
-}
-
 export function markKtAuthenticated(socket: AppSocket, now: number = Date.now()): void {
   authenticatedAt.set(socket, now);
   disabledSockets.delete(socket);

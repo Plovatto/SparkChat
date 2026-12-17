@@ -53,7 +53,6 @@ const ICE_SERVERS_TIMEOUT_MS = 8_000;
 const ICE_RETRY_DELAYS_MS: readonly number[] = [300, 600, 1200, 2400, 4800];
 const ACCEPT_CONFIRM_TIMEOUT_MS = 15_000;
 export const CALL_RECONNECT_MAX_MS = 180_000;
-export const CALL_OFFLINE_MAX_MS = CALL_RECONNECT_MAX_MS;
 const ROOM_WAIT_ATTEMPTS = 30;
 const ROOM_WAIT_INTERVAL_MS = 100;
 const NOTIFICATION_ACTION_TTL_MS = 60_000;
@@ -2662,7 +2661,7 @@ export class CallController {
     const now = this.deps.now();
     if (this.isOffline()) {
       this.offlineSince ??= now;
-      return now - this.offlineSince < CALL_OFFLINE_MAX_MS;
+      return now - this.offlineSince < CALL_RECONNECT_MAX_MS;
     }
     this.offlineSince = null;
     if (this.pageHidden()) {
