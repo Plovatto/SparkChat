@@ -124,10 +124,110 @@ const SHARE_LOAD_BOX: ReadonlyArray<readonly [number, number]> = [
   [1280, 720],
 ];
 
+export type ShareFitStep = 0 | 1 | 2;
+export const MAX_SHARE_FIT: ShareFitStep = 2;
+export const SHARE_FIT_OVERSHOOT_RATIO = 1.5;
+export const SHARE_FIT_MIN_EXCESS_BPS = 150_000;
+export const SHARE_FIT_HOT_TICKS = 2;
+export const SHARE_FIT_RECOVER_MS = 10_000;
+export const SHARE_FIT_MAX_RECOVER_MS = 80_000;
+export const SHARE_FIT_FLAP_MS = 30_000;
+export const SHARE_FIT_GRACE_MS = 20_000;
+export const SHARE_FIT_RECOVER_BPS = [0, 1_200_000, 700_000] as const;
+const SHARE_FIT_BOX: ReadonlyArray<readonly [number, number]> = [
+  [1920, 1080],
+  [1280, 720],
+  [960, 540],
+];
+
+export interface ShareSendSample {
+  trackId: string;
+  bytes: number;
+  timestamp: number;
+  targetBps: number;
+}
+
+export interface ShareFitState {
+  step: ShareFitStep;
+  hotTicks: number;
+  calmSince: number | null;
+  since: number | null;
+  raisedAt: number | null;
+  recoverMs: number;
+  trackId: string | null;
+  last: { bytes: number; timestamp: number } | null;
+}
+
+export const SHARE_FIT_IDLE: ShareFitState = { step: 0, hotTicks: 0, calmSince: null, since: null, raisedAt: null, recoverMs: SHARE_FIT_RECOVER_MS, trackId: null, last: null };
+
+export function readShareSend(report: RTCStatsReport, trackId: string | null): ShareSendSample | null {
+  if (!trackId) {
+    return null;
+  }
+  let sourceId: string | null = null;
+  report.forEach((entry: Record<string, unknown>) => {
+    if (entry.type === 'media-source' && entry.kind === 'video' && entry.trackIdentifier === trackId && typeof entry.id === 'string') {
+      sourceId = entry.id;
+    }
+  });
+  if (sourceId === null) {
+    return null;
+  }
+  let sample: ShareSendSample | null = null;
+  report.forEach((entry: Record<string, unknown>) => {
+    if (entry.type !== 'outbound-rtp' || entry.mediaSourceId !== sourceId) {
+      return;
+    }
+    const bytes = finite(entry.bytesSent);
+    const timestamp = finite(entry.timestamp);
+    const targetBps = finite(entry.targetBitrate);
+    if (bytes !== null && timestamp !== null && targetBps !== null && targetBps > 0) {
+      sample = { trackId, bytes: bytes - (finite(entry.retransmittedBytesSent) ?? 0), timestamp, targetBps };
+    }
+  });
+  return sample;
+}
+
+export function nextShareFit(state: ShareFitState, sample: ShareSendSample | null, now: number): ShareFitState {
+  if (!sample) {
+    return SHARE_FIT_IDLE;
+  }
+  const last = { bytes: sample.bytes, timestamp: sample.timestamp };
+  if (state.trackId !== sample.trackId) {
+    return { ...SHARE_FIT_IDLE, trackId: sample.trackId, since: now, last };
+  }
+  const since = state.since ?? now;
+  const previous = state.last;
+  const elapsed = previous ? sample.timestamp - previous.timestamp : 0;
+  if (!previous || elapsed <= 0 || sample.bytes < previous.bytes || now - since < SHARE_FIT_GRACE_MS) {
+    return { ...state, since, last };
+  }
+  const sentBps = ((sample.bytes - previous.bytes) * 8_000) / elapsed;
+  const overshoot = sentBps > sample.targetBps * SHARE_FIT_OVERSHOOT_RATIO && sentBps - sample.targetBps > SHARE_FIT_MIN_EXCESS_BPS;
+  if (overshoot) {
+    const hotTicks = state.hotTicks + 1;
+    if (hotTicks >= SHARE_FIT_HOT_TICKS && state.step < MAX_SHARE_FIT) {
+      const flapped = state.raisedAt !== null && now - state.raisedAt < SHARE_FIT_FLAP_MS;
+      const recoverMs = flapped ? Math.min(state.recoverMs * 2, SHARE_FIT_MAX_RECOVER_MS) : state.recoverMs;
+      return { ...state, step: (state.step + 1) as ShareFitStep, hotTicks: 0, calmSince: null, since, recoverMs, last };
+    }
+    return { ...state, hotTicks, calmSince: null, since, last };
+  }
+  if (state.step === 0 || sample.targetBps < SHARE_FIT_RECOVER_BPS[state.step]) {
+    return { ...state, hotTicks: 0, calmSince: null, since, last };
+  }
+  const calmSince = state.calmSince ?? now;
+  if (now - calmSince >= state.recoverMs) {
+    return { ...state, step: (state.step - 1) as ShareFitStep, hotTicks: 0, calmSince: now, since, raisedAt: now, last };
+  }
+  return { ...state, hotTicks: 0, calmSince, since, last };
+}
+
 export interface ShareLoadInput {
   width: number | null;
   height: number | null;
   unstable: boolean;
+  fit?: ShareFitStep;
 }
 
 export interface ShareLoadCap {
@@ -147,12 +247,13 @@ export function fitInside(width: number | null, height: number | null, maxWidth:
   return Math.round(scale * 1000) / 1000;
 }
 
-export function shareLoadCap(level: LoadLevel, { width, height, unstable }: ShareLoadInput): ShareLoadCap {
+export function shareLoadCap(level: LoadLevel, { width, height, unstable, fit = 0 }: ShareLoadInput): ShareLoadCap {
   const [maxWidth, maxHeight] = SHARE_LOAD_BOX[level] ?? [1280, 720];
+  const [fitWidth, fitHeight] = SHARE_FIT_BOX[fit] ?? [1920, 1080];
   const bitrate = SHARE_LOAD_BITRATE[level];
   return {
     maxBitrate: unstable ? Math.min(bitrate, SHARE_UNSTABLE_MAX_BITRATE) : bitrate,
-    scaleResolutionDownBy: fitInside(width, height, maxWidth, maxHeight),
+    scaleResolutionDownBy: Math.max(fitInside(width, height, maxWidth, maxHeight), fitInside(width, height, fitWidth, fitHeight)),
     maxFramerate: SHARE_LOAD_FRAMERATE[level],
     degradationPreference: unstable ? 'balanced' : 'maintain-resolution',
   };
@@ -255,12 +356,14 @@ export function readShareFrames(report: RTCStatsReport, trackId: string | null):
 export interface LoadContext {
   pressure: PressureState | null;
   shareTrackId: string | null;
+  sendTrackId?: string | null;
   hidden?: boolean;
 }
 
 export interface LoadVerdict {
   level: LoadLevel;
   shareLevel: LoadLevel;
+  shareFit: ShareFitStep;
   light: boolean;
   keyFrame: boolean;
 }
@@ -271,6 +374,7 @@ export class LoadAdapter {
   private sample: LoadStatsSample | null = null;
   private strain: StrainState = STRAIN_CALM;
   private freeze: FreezeState = FREEZE_IDLE;
+  private fit: ShareFitState = SHARE_FIT_IDLE;
 
   observe(report: RTCStatsReport, context: LoadContext, now: number): LoadVerdict {
     const reading = readLoad(report, this.sample);
@@ -281,6 +385,9 @@ export class LoadAdapter {
     this.strain = nextStrain(this.strain, { pressure: context.pressure, level: this.load.level, hidden }, now);
     const freeze = nextFreeze(this.freeze, readShareFrames(report, context.shareTrackId), now);
     this.freeze = { frames: freeze.frames, packets: freeze.packets, progressAt: freeze.progressAt, requestedAt: freeze.requestedAt };
-    return { level: this.load.level, shareLevel: this.encoder.level, light: this.strain.light, keyFrame: freeze.request };
+    const sendTrackId = context.sendTrackId ?? null;
+    const send = readShareSend(report, sendTrackId);
+    this.fit = sendTrackId === null ? SHARE_FIT_IDLE : send ? nextShareFit(this.fit, send, now) : this.fit;
+    return { level: this.load.level, shareLevel: this.encoder.level, shareFit: this.fit.step, light: this.strain.light, keyFrame: freeze.request };
   }
 }

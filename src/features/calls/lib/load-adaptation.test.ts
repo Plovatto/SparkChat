@@ -7,17 +7,23 @@ import {
   LOAD_RECOVER_MS,
   nextFreeze,
   nextLoad,
+  nextShareFit,
   nextStrain,
   PLAYOUT_GLITCH_COOL_RATIO,
   PLAYOUT_GLITCH_HOT_RATIO,
   readLoad,
   readShareFrames,
+  readShareSend,
+  SHARE_FIT_GRACE_MS,
+  SHARE_FIT_IDLE,
+  SHARE_FIT_RECOVER_MS,
   shareLoadCap,
   STRAIN_CALM,
   STRAIN_RECOVER_MS,
   type FreezeState,
   type LoadSample,
   type LoadState,
+  type ShareFitState,
 } from './load-adaptation';
 
 function report(entries: Array<Record<string, unknown>>): RTCStatsReport {
@@ -171,6 +177,15 @@ describe('shareLoadCap', () => {
     expect(shareLoadCap(0, { width: null, height: null, unstable: false }).scaleResolutionDownBy).toBe(1);
   });
 
+  it('shrinks the share to 720p and 540p for the fit steps, keeping the smaller of fit and load', () => {
+    const size = { width: 1920, height: 1080, unstable: false };
+    expect(shareLoadCap(0, { ...size, fit: 1 }).scaleResolutionDownBy).toBeCloseTo(1.5);
+    expect(shareLoadCap(0, { ...size, fit: 2 }).scaleResolutionDownBy).toBe(2);
+    expect(shareLoadCap(3, { ...size, fit: 2 }).scaleResolutionDownBy).toBe(2);
+    expect(shareLoadCap(3, { ...size, fit: 0 }).scaleResolutionDownBy).toBeCloseTo(1.5);
+    expect(shareLoadCap(0, { ...size, fit: 2 }).maxFramerate).toBe(15);
+  });
+
   it('lowers frame rate first, then resolution, as load grows', () => {
     const size = { width: 1920, height: 1080, unstable: false };
     const levels = [0, 1, 2, 3].map((level) => shareLoadCap(level as 0 | 1 | 2 | 3, size));
@@ -305,6 +320,89 @@ describe('readShareFrames', () => {
   });
 });
 
+describe('readShareSend', () => {
+  it('reads the encoded bytes, time and target of the outbound stream fed by the shared track', () => {
+    const entries = [
+      { id: 'cam-src', type: 'media-source', kind: 'video', trackIdentifier: 'camera' },
+      { id: 'scr-src', type: 'media-source', kind: 'video', trackIdentifier: 'screen' },
+      { id: 'cam-out', type: 'outbound-rtp', kind: 'video', mediaSourceId: 'cam-src', bytesSent: 1, timestamp: 1, targetBitrate: 1 },
+      { id: 'scr-out', type: 'outbound-rtp', kind: 'video', mediaSourceId: 'scr-src', bytesSent: 9_000, retransmittedBytesSent: 1_000, timestamp: 4_000, targetBitrate: 500_000 },
+    ];
+    expect(readShareSend(report(entries), 'screen')).toEqual({ trackId: 'screen', bytes: 8_000, timestamp: 4_000, targetBps: 500_000 });
+    expect(readShareSend(report(entries), null)).toBeNull();
+    expect(readShareSend(report(entries), 'gone')).toBeNull();
+    expect(readShareSend(report([entries[1]!, { ...entries[3]!, targetBitrate: undefined }]), 'screen')).toBeNull();
+  });
+});
+
+describe('nextShareFit', () => {
+  function run(state: ShareFitState, kbps: number[], targetBps: number, start = 0): ShareFitState {
+    let next = state;
+    let bytes = next.last?.bytes ?? 0;
+    let timestamp = next.last?.timestamp ?? start;
+    if (!next.last) {
+      next = nextShareFit(next, { trackId: 'screen', bytes, timestamp, targetBps }, timestamp);
+    }
+    for (const rate of kbps) {
+      bytes += (rate * 1_000 * 2) / 8;
+      timestamp += 2_000;
+      next = nextShareFit(next, { trackId: 'screen', bytes, timestamp, targetBps }, timestamp);
+    }
+    return next;
+  }
+
+  const graceTicks = SHARE_FIT_GRACE_MS / 2_000;
+  const warm = run(SHARE_FIT_IDLE, Array.from({ length: graceTicks }, () => 300), 300_000);
+
+  it('ignores the overshoot while the bandwidth estimate is still ramping after the share starts', () => {
+    expect(run(SHARE_FIT_IDLE, Array.from({ length: graceTicks - 1 }, () => 900), 300_000).step).toBe(0);
+    expect(run(SHARE_FIT_IDLE, Array.from({ length: graceTicks + 2 }, () => 900), 300_000).step).toBe(1);
+  });
+
+  it('lowers the resolution one step after two ticks far above the target, down to the last step', () => {
+    expect(run(warm, [900], 300_000).step).toBe(0);
+    const first = run(warm, [900, 900], 300_000);
+    expect(first.step).toBe(1);
+    expect(run(first, [900, 900, 900, 900, 900, 900], 300_000).step).toBe(2);
+  });
+
+  it('ignores a single burst and a small excess over a low target', () => {
+    expect(run(warm, [900, 300, 900, 300], 300_000).step).toBe(0);
+    expect(run(warm, [200, 200, 200], 100_000).step).toBe(0);
+  });
+
+  it('goes back up only after a calm stretch with enough target for the larger size', () => {
+    const lowered = run(warm, [900, 900], 300_000);
+    const ticks = Array.from({ length: SHARE_FIT_RECOVER_MS / 2_000 + 1 }, () => 300);
+    expect(run(lowered, ticks, 300_000).step).toBe(1);
+    expect(run(lowered, ticks, 1_500_000).step).toBe(0);
+  });
+
+  it('forgets everything when the share stops and restarts its reading when the counter goes back', () => {
+    const lowered = run(warm, [900, 900], 300_000);
+    expect(nextShareFit(lowered, null, 0)).toEqual(SHARE_FIT_IDLE);
+    const reset = nextShareFit({ ...lowered, hotTicks: 1 }, { trackId: 'screen', bytes: 0, timestamp: 99_000, targetBps: 300_000 }, 99_000);
+    expect(reset).toMatchObject({ step: 1, hotTicks: 1, last: { bytes: 0, timestamp: 99_000 } });
+  });
+
+  it('starts over with a new grace when the shared track changes', () => {
+    const lowered = run(warm, [900, 900], 300_000);
+    const swapped = nextShareFit(lowered, { trackId: 'other', bytes: 999_999, timestamp: 30_000, targetBps: 300_000 }, 30_000);
+    expect(swapped).toMatchObject({ step: 0, hotTicks: 0, trackId: 'other', since: 30_000 });
+  });
+
+  it('waits longer to raise the resolution again when it had to drop right after the last raise', () => {
+    const lowered = run(warm, [900, 900], 300_000);
+    const calm = (seconds: number) => Array.from({ length: seconds / 2 + 1 }, () => 300);
+    const raised = run(lowered, calm(SHARE_FIT_RECOVER_MS / 1_000), 1_500_000);
+    expect(raised.step).toBe(0);
+    const dropped = run(raised, [900, 900], 300_000);
+    expect(dropped).toMatchObject({ step: 1, recoverMs: SHARE_FIT_RECOVER_MS * 2 });
+    expect(run(dropped, calm(SHARE_FIT_RECOVER_MS / 1_000), 1_500_000).step).toBe(1);
+    expect(run(dropped, calm((SHARE_FIT_RECOVER_MS * 2) / 1_000), 1_500_000).step).toBe(0);
+  });
+});
+
 describe('LoadAdapter', () => {
   function tick(cpu: number, total: number, frames: number, packets: number, voiceJitter = 0.005): RTCStatsReport {
     return report([
@@ -317,7 +415,7 @@ describe('LoadAdapter', () => {
   it('lowers video, lightens voice processing and recovers a frozen share from one stats report per tick', () => {
     const adapter = new LoadAdapter();
     const context = { pressure: null, shareTrackId: 'screen' };
-    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, shareLevel: 0, light: false, keyFrame: false });
+    expect(adapter.observe(tick(0, 10, 10, 100), context, 0)).toEqual({ level: 0, shareLevel: 0, shareFit: 0, light: false, keyFrame: false });
     expect(adapter.observe(tick(2, 12, 10, 150), context, 2_000).level).toBe(0);
     const third = adapter.observe(tick(4, 14, 10, 200), context, 4_000);
     expect(third.level).toBe(1);
@@ -339,6 +437,25 @@ describe('LoadAdapter', () => {
     expect(verdict.shareLevel).toBe(0);
     adapter.observe(report([playout(1.6, 28), outbound('2', 2, 28)]), pressured, 18_000);
     expect(adapter.observe(report([playout(1.6, 30), outbound('2', 4, 30)]), pressured, 20_000).shareLevel).toBe(1);
+  });
+
+  it('reports the share fit from the outbound stream of the shared track', () => {
+    const adapter = new LoadAdapter();
+    const context = { pressure: null, shareTrackId: null, sendTrackId: 'screen' };
+    let fit = 0;
+    for (let index = 0; index <= SHARE_FIT_GRACE_MS / 2_000 + 2; index += 1) {
+      fit = adapter.observe(
+        report([
+          { id: 'src', type: 'media-source', kind: 'video', trackIdentifier: 'screen' },
+          { id: 'out', type: 'outbound-rtp', kind: 'video', mediaSourceId: 'src', bytesSent: index * 250_000, timestamp: index * 2_000, targetBitrate: 300_000 },
+        ]),
+        context,
+        index * 2_000,
+      ).shareFit;
+    }
+    expect(fit).toBe(1);
+    expect(adapter.observe(report([]), context, 40_000).shareFit).toBe(1);
+    expect(adapter.observe(report([]), { ...context, sendTrackId: null }, 42_000).shareFit).toBe(0);
   });
 
   it('lightens voice processing on an audio-only call whose playout keeps glitching', () => {

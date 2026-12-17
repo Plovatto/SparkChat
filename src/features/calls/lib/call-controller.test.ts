@@ -1139,6 +1139,7 @@ function fakeLeveler(processed: boolean): FakeLeveler {
 function screenStream(withAudio = true) {
   const listeners: Array<[string, () => void]> = [];
   const video = {
+    id: 'local-screen',
     kind: 'video',
     stopped: false,
     stop() {
@@ -2279,6 +2280,35 @@ describe('voice leveling', () => {
     }
     expect(peer.loadLevels.at(-1)).toBeGreaterThan(0);
     expect(peer.shareLoadLevels.filter((level) => level > 0)).toEqual([]);
+  });
+
+  describe('share resolution fit', () => {
+    async function overshootingShare(movie: boolean) {
+      const screen = screenStream();
+      const w = await world({ alice: { acquireScreen: () => Promise.resolve(screen.stream), getMovieMode: () => movie } });
+      await connectCall(w);
+      const peer = w.a.peers[0]!;
+      peer.options.onConnection('connected');
+      await w.a.controller.toggleScreenShare();
+      for (let index = 0; index < 16; index += 1) {
+        peer.statsReport = new Map<string, Record<string, unknown>>([
+          ['src', { id: 'src', type: 'media-source', kind: 'video', trackIdentifier: 'local-screen' }],
+          ['out', { id: 'out', type: 'outbound-rtp', kind: 'video', mediaSourceId: 'src', bytesSent: index * 250_000, timestamp: index * 2_000, targetBitrate: 300_000 }],
+        ]);
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      return peer;
+    }
+
+    it('lowers the plain share resolution when its encoder keeps sending far above the target', async () => {
+      const peer = await overshootingShare(false);
+      expect(Math.max(...peer.shareFits)).toBeGreaterThan(0);
+    });
+
+    it('leaves movie mode to the browser adaptation', async () => {
+      const peer = await overshootingShare(true);
+      expect(peer.shareFits.filter((fit) => fit > 0)).toEqual([]);
+    });
   });
 
   it('does not lower quality from the cpu limitation the encoder reports while the page is hidden', async () => {

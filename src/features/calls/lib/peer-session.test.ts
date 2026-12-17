@@ -1879,6 +1879,24 @@ describe('cpu load adaptation', () => {
     expect(h.connection.transceivers[1]!.sender.parameters.encodings[0]).toMatchObject({ maxFramerate: 12, scaleResolutionDownBy: 3 });
   });
 
+  it('shrinks the plain share for the fit step and restores it when the fit clears', async () => {
+    const h = await sharing();
+    const screen = () => h.connection.transceivers[2]!.sender.parameters.encodings[0];
+    await h.session.setLoadLevel(0, 0, 1);
+    expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1.5 });
+    await h.session.setLoadLevel(0, 0, 2);
+    expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 2 });
+    await h.session.setLoadLevel(0, 0, 0);
+    expect(screen()).toMatchObject({ maxFramerate: 15, scaleResolutionDownBy: 1, maxBitrate: SCREEN_MAX_BITRATE });
+  });
+
+  it('keeps the movie profile whatever the fit step', async () => {
+    const h = await sharing();
+    await h.session.setMovieMode(true);
+    await h.session.setLoadLevel(0, 0, 2);
+    expect(h.connection.transceivers[2]!.sender.parameters.encodings[0]).toMatchObject({ scaleResolutionDownBy: 1 });
+  });
+
   it('keeps voice at high priority whatever the load', async () => {
     const h = await sharing();
     await h.session.setLoadLevel(3);

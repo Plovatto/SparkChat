@@ -34,7 +34,7 @@ import {
 } from '../state/call-machine';
 import { watchCpuPressure, type PressureWatch } from './cpu-pressure';
 import { bufferHandoverEvents } from './handover-buffer';
-import { LoadAdapter, type LoadLevel } from './load-adaptation';
+import { LoadAdapter, type LoadLevel, type ShareFitStep } from './load-adaptation';
 import { nextInstability, nextRelay, nextStall, NO_STALL, readQuality, RELAY_UNKNOWN, selectedPairReceipt, selectedPairRelayed, settledRelay, STABLE, type RelayState, STATS_INTERVAL_MS, type InstabilityState, type QualityBars, type QualitySample, type StallState } from './call-stats';
 import type { LocalMedia } from './media-devices';
 import { readMediaState, type CallMediaState } from './media-state';
@@ -147,7 +147,7 @@ export interface PeerSessionLike {
   setNetworkUnstable: (unstable: boolean) => Promise<void>;
   applyDegrade: (step: DegradeStep | null) => Promise<void>;
   refreshBandwidth?: (report?: RTCStatsReport) => Promise<void>;
-  setLoadLevel?: (level: LoadLevel, shareLevel?: LoadLevel) => Promise<void>;
+  setLoadLevel?: (level: LoadLevel, shareLevel?: LoadLevel, shareFit?: ShareFitStep) => Promise<void>;
   requestScreenKeyFrame?: () => boolean;
   recoverStalled?: () => void;
   resumeSignaling?: () => void;
@@ -2628,8 +2628,10 @@ export class CallController {
   private adaptToLoad(session: Session, peer: PeerSessionLike, report: RTCStatsReport): void {
     const sharing = this.snapshot.remoteScreenOn && !this.snapshot.remoteScreenPaused;
     const shareTrackId = sharing ? (this.snapshot.remoteScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
-    const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, hidden: this.pageHidden() }, this.deps.now());
-    void peer.setLoadLevel?.(verdict.level, verdict.shareLevel).catch(() => undefined);
+    const plainShare = this.snapshot.screenSharing && !this.snapshot.screenPaused && !this.snapshot.movieMode;
+    const sendTrackId = plainShare ? (this.snapshot.localScreenStream?.getVideoTracks()[0]?.id ?? null) : null;
+    const verdict = session.load.observe(report, { pressure: this.pressure?.current() ?? null, shareTrackId, sendTrackId, hidden: this.pageHidden() }, this.deps.now());
+    void peer.setLoadLevel?.(verdict.level, verdict.shareLevel, verdict.shareFit).catch(() => undefined);
     if (this.voice && verdict.light !== this.voiceLight) {
       this.voiceLight = verdict.light;
       this.voice.setLight(verdict.light);
