@@ -1,4 +1,4 @@
-export const EMOJI_DATA_VERSION = '17.0.0';
+export const EMOJI_DATA_VERSION = '18.0.0';
 
 export const EMOJI_DATA_PATH = `/emoji-data/${EMOJI_DATA_VERSION}`;
 
