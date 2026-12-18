@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreExportsUsedInFile": true,
+  "entry": [
+    "src/features/landing/entry-server.tsx",
+    "src/features/pwa/sw/sw-entry.ts"
+  ],
+  "ignoreDependencies": [
+    "emojibase-data"
+  ]
+}

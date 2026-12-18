@@ -46,10 +46,6 @@ export function getActiveKtAlerts(): KtAlert[] {
   return active;
 }
 
-export function getKtAlertLog(): KtAlert[] {
-  return cache;
-}
-
 export function raiseKtAlert(ownerId: string, kind: KtAlertKind, dedupeKey: string, detail?: string, now: number = Date.now()): KtAlert | null {
   ensureOwner(ownerId);
   const existing = cache.find((alert) => alert.dedupeKey === dedupeKey);

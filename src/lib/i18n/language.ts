@@ -2,8 +2,6 @@ export const LANGUAGES = ['pt', 'en'] as const;
 
 export type Language = (typeof LANGUAGES)[number];
 
-export const DEFAULT_LANGUAGE: Language = 'en';
-
 export const HTML_LANG: Record<Language, string> = { pt: 'pt-BR', en: 'en' };
 
 export const LANGUAGE_NATIVE_NAMES: Record<Language, string> = { pt: 'Português', en: 'English' };

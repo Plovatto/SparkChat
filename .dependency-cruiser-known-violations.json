@@ -1,0 +1,1687 @@
+[
+  {
+    "type": "dependency",
+    "from": "src/features/assistant/components/AssistantComposerChips.tsx",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/assistant/components/AssistantLookPreview.tsx",
+    "to": "src/features/chat/components/appearance/AppearanceBubblePreview.tsx",
+    "unresolvedTo": "@features/chat/components/appearance/AppearanceBubblePreview",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/assistant/look-resolve.ts",
+    "to": "src/features/theme/constants/chat-appearance.ts",
+    "unresolvedTo": "@features/theme/constants/chat-appearance",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/assistant/look-resolve.ts",
+    "to": "src/features/theme/constants/chat-backgrounds.ts",
+    "unresolvedTo": "@features/theme/constants/chat-backgrounds",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/components/AvatarPicker.tsx",
+    "to": "src/features/profile-photos/components/PhotoPickerTile.tsx",
+    "unresolvedTo": "@features/profile-photos/components/PhotoPickerTile",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/components/AvatarPicker.tsx",
+    "to": "src/features/theme/types.ts",
+    "unresolvedTo": "@features/theme/types",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/components/CreateAccountForm.tsx",
+    "to": "src/features/profile-photos/hooks/usePhotoDraft.ts",
+    "unresolvedTo": "@features/profile-photos/hooks/usePhotoDraft",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/components/CreateAccountForm.tsx",
+    "to": "src/features/profile-photos/hooks/usePhotoPicker.tsx",
+    "unresolvedTo": "@features/profile-photos/hooks/usePhotoPicker",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/lib/clear-local-account-data.ts",
+    "to": "src/features/gifs/utils/gif-media-cache.ts",
+    "unresolvedTo": "@features/gifs/utils/gif-media-cache",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/lib/clear-local-account-data.ts",
+    "to": "src/features/gifs/utils/gif-status-cache.ts",
+    "unresolvedTo": "@features/gifs/utils/gif-status-cache",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/lib/clear-local-account-data.ts",
+    "to": "src/features/profile-photos/lib/notification-icon-cache.ts",
+    "unresolvedTo": "@features/profile-photos/lib/notification-icon-cache",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/auth/lib/clear-local-account-data.ts",
+    "to": "src/features/pwa/lib/push-subscription.ts",
+    "unresolvedTo": "@features/pwa/lib/push-subscription",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/CallProvider.tsx",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/CallPersonTile.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/CallPip.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/CallScreen.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/CallScreen.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/GroupCallScreen.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/GroupIncomingCall.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/GroupInvitePicker.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/IncomingCallModal.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/RoomCallBanner.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/StageAvatar.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/use-self-profile.ts",
+    "to": "src/features/auth/api/session-storage.ts",
+    "unresolvedTo": "@features/auth/api/session-storage",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/components/use-self-profile.ts",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/group/use-group-call-api.ts",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/calls/lib/call-peer.ts",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/appearance/AppearanceBubblePreview.tsx",
+    "to": "src/features/theme/constants/chat-appearance.ts",
+    "unresolvedTo": "@features/theme/constants/chat-appearance",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/appearance/AppearanceBubblePreview.tsx",
+    "to": "src/features/theme/constants/chat-backgrounds.ts",
+    "unresolvedTo": "@features/theme/constants/chat-backgrounds",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ChatAppearanceView.tsx",
+    "to": "src/features/theme/constants/chat-appearance.ts",
+    "unresolvedTo": "@features/theme/constants/chat-appearance",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ChatArea.tsx",
+    "to": "src/features/assistant/components/AssistantComposerChips.tsx",
+    "unresolvedTo": "@features/assistant/components/AssistantComposerChips",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ChatArea.tsx",
+    "to": "src/features/assistant/help-targets.ts",
+    "unresolvedTo": "@features/assistant/help-targets",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ChatHeader.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ForwardMessageModal.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ForwardMessageModal.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ForwardMessageModal.tsx",
+    "to": "src/features/rooms/utils/room-filters.ts",
+    "unresolvedTo": "@features/rooms/utils/room-filters",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/media-viewer/MediaViewer.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/MessageBubble.tsx",
+    "to": "src/features/assistant/components/AssistantCardView.tsx",
+    "unresolvedTo": "@features/assistant/components/AssistantCardView",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/MessageBubbleShell.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/MessageReceiptRow.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/MessageReceiptRow.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/ReactorsSheet.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/room-info/MemberRow.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/RoomInfoPanel.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/RoomInfoPanel.tsx",
+    "to": "src/features/profile-photos/components/GroupPhotoEditor.tsx",
+    "unresolvedTo": "@features/profile-photos/components/GroupPhotoEditor",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/chat/components/RoomInfoPanel.tsx",
+    "to": "src/features/profile-photos/components/ProfilePhotoViewer.tsx",
+    "unresolvedTo": "@features/profile-photos/components/ProfilePhotoViewer",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/key-transparency/components/KeyTransparencyBanner.tsx",
+    "to": "src/features/pwa/hooks/useRetainedPresence.ts",
+    "unresolvedTo": "@features/pwa/hooks/useRetainedPresence",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/DemoAvatar.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/Hero.tsx",
+    "to": "src/features/theme/constants/color-themes.ts",
+    "unresolvedTo": "@features/theme/constants/color-themes",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/ThemeStudio.tsx",
+    "to": "src/features/theme/build-theme.ts",
+    "unresolvedTo": "@features/theme/build-theme",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/ThemeStudio.tsx",
+    "to": "src/features/theme/constants/chat-backgrounds.ts",
+    "unresolvedTo": "@features/theme/constants/chat-backgrounds",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/ThemeStudio.tsx",
+    "to": "src/features/theme/constants/color-themes.ts",
+    "unresolvedTo": "@features/theme/constants/color-themes",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/components/ThemeStudio.tsx",
+    "to": "src/features/theme/hooks/useThemeNames.ts",
+    "unresolvedTo": "@features/theme/hooks/useThemeNames",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/constants/modes.ts",
+    "to": "src/features/theme/constants/theme-bases.ts",
+    "unresolvedTo": "@features/theme/constants/theme-bases",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/constants/wallpapers.ts",
+    "to": "src/features/theme/constants/chat-backgrounds.ts",
+    "unresolvedTo": "@features/theme/constants/chat-backgrounds",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/entry-server.tsx",
+    "to": "src/features/theme/build-theme.ts",
+    "unresolvedTo": "@features/theme/build-theme",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/entry-server.tsx",
+    "to": "src/features/theme/theme-css-vars.ts",
+    "unresolvedTo": "@features/theme/theme-css-vars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/hooks/useLandingTheme.ts",
+    "to": "src/features/theme/build-theme.ts",
+    "unresolvedTo": "@features/theme/build-theme",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/hooks/useLandingTheme.ts",
+    "to": "src/features/theme/theme-css-vars.ts",
+    "unresolvedTo": "@features/theme/theme-css-vars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/Landing.tsx",
+    "to": "src/features/theme/build-theme.ts",
+    "unresolvedTo": "@features/theme/build-theme",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/lib/landing-theme-storage.ts",
+    "to": "src/features/theme/constants/color-themes.ts",
+    "unresolvedTo": "@features/theme/constants/color-themes",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/lib/landing-theme-storage.ts",
+    "to": "src/features/theme/constants/theme-bases.ts",
+    "unresolvedTo": "@features/theme/constants/theme-bases",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/landing/lib/landing-theme-storage.ts",
+    "to": "src/features/theme/types.ts",
+    "unresolvedTo": "@features/theme/types",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/notifications/utils/build-notification-content.ts",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/api/avatar-api.ts",
+    "to": "src/features/chat/api/chat-api.ts",
+    "unresolvedTo": "@features/chat/api/chat-api",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/Avatar.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/GroupPhotoEditor.tsx",
+    "to": "src/features/chat/hooks/useCanRenameGroup.ts",
+    "unresolvedTo": "@features/chat/hooks/useCanRenameGroup",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/PendingPhotoFailedToast.tsx",
+    "to": "src/features/pwa/hooks/useUpdateAvailable.ts",
+    "unresolvedTo": "@features/pwa/hooks/useUpdateAvailable",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/PendingPhotoFailedToast.tsx",
+    "to": "src/features/pwa/styles/pwa.css",
+    "unresolvedTo": "@features/pwa/styles/pwa.css",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/ProfilePhotoViewer.tsx",
+    "to": "src/features/chat/components/lazy-panels.ts",
+    "unresolvedTo": "@features/chat/components/lazy-panels",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/components/ProfilePhotoViewer.tsx",
+    "to": "src/features/chat/components/media-viewer/media-viewer-items.ts",
+    "unresolvedTo": "@features/chat/components/media-viewer/media-viewer-items",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "type-only",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/profile-photos/lib/photo-actions.ts",
+    "to": "src/features/auth/api/session-storage.ts",
+    "unresolvedTo": "@features/auth/api/session-storage",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/pwa/sw/sw-handlers.ts",
+    "to": "src/features/profile-photos/lib/notification-icon-cache.ts",
+    "unresolvedTo": "../../profile-photos/lib/notification-icon-cache",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/auth/components/AvatarPicker.tsx",
+    "unresolvedTo": "@features/auth/components/AvatarPicker",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/auth/components/PasswordField.tsx",
+    "unresolvedTo": "@features/auth/components/PasswordField",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/auth/constants/validation.ts",
+    "unresolvedTo": "@features/auth/constants/validation",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/auth/hooks/useResponsiveAvatarSize.ts",
+    "unresolvedTo": "@features/auth/hooks/useResponsiveAvatarSize",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/auth/lib/password-match.ts",
+    "unresolvedTo": "@features/auth/lib/password-match",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/profile-photos/components/ProfilePhotoViewer.tsx",
+    "unresolvedTo": "@features/profile-photos/components/ProfilePhotoViewer",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/profile-photos/hooks/usePhotoDraft.ts",
+    "unresolvedTo": "@features/profile-photos/hooks/usePhotoDraft",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/profile-photos/hooks/usePhotoPicker.tsx",
+    "unresolvedTo": "@features/profile-photos/hooks/usePhotoPicker",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/EditProfileModal.tsx",
+    "to": "src/features/pwa/components/PushNotificationsRow.tsx",
+    "unresolvedTo": "@features/pwa/components/PushNotificationsRow",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/GroupRemovedToast.tsx",
+    "to": "src/features/pwa/hooks/useUpdateAvailable.ts",
+    "unresolvedTo": "@features/pwa/hooks/useUpdateAvailable",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/GroupRemovedToast.tsx",
+    "to": "src/features/pwa/styles/pwa.css",
+    "unresolvedTo": "@features/pwa/styles/pwa.css",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/NewChatModal.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/RoomListItem.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/RoomListItem.tsx",
+    "to": "src/features/chat/utils/assistant-welcome.ts",
+    "unresolvedTo": "@features/chat/utils/assistant-welcome",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/RoomListItem.tsx",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/RoomListItem.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/assistant/help-targets.ts",
+    "unresolvedTo": "@features/assistant/help-targets",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/auth/constants/avatars.ts",
+    "unresolvedTo": "@features/auth/constants/avatars",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/auth/constants/validation.ts",
+    "unresolvedTo": "@features/auth/constants/validation",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/profile-photos/components/Avatar.tsx",
+    "unresolvedTo": "@features/profile-photos/components/Avatar",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/components/Sidebar.tsx",
+    "to": "src/features/pwa/components/InstallAppButton.tsx",
+    "unresolvedTo": "@features/pwa/components/InstallAppButton",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/utils/credential-requests.ts",
+    "to": "src/features/auth/lib/auth-params.ts",
+    "unresolvedTo": "@features/auth/lib/auth-params",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "dependency",
+    "from": "src/features/rooms/utils/recent-contacts.ts",
+    "to": "src/features/chat/utils/assistant.ts",
+    "unresolvedTo": "@features/chat/utils/assistant",
+    "dependencyTypes": [
+      "aliased",
+      "aliased-tsconfig",
+      "aliased-tsconfig-paths",
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "feature-through-index"
+    }
+  },
+  {
+    "type": "cycle",
+    "from": "src/lib/translation/engines/native-engine.ts",
+    "to": "src/lib/translation/router.ts",
+    "unresolvedTo": "../router",
+    "dependencyTypes": [
+      "local",
+      "import"
+    ],
+    "rule": {
+      "severity": "error",
+      "name": "no-circular"
+    },
+    "cycle": [
+      {
+        "name": "src/lib/translation/router.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      },
+      {
+        "name": "src/lib/translation/engines/native-engine.ts",
+        "dependencyTypes": [
+          "local",
+          "import"
+        ]
+      }
+    ]
+  }
+]

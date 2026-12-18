@@ -6,7 +6,6 @@ import { generateIdentity } from '@lib/e2ee/identity';
 import { buildSigningProof } from '@lib/e2ee/signing';
 import { CALL_CONNECT_TIMEOUT_MS, CALL_RECONNECT_TIMEOUT_MS } from '../state/call-machine';
 import {
-  CALL_OFFLINE_MAX_MS,
   CALL_RECONNECT_MAX_MS,
   CallController,
   FALLBACK_STUN,
@@ -2044,7 +2043,7 @@ describe('running in the background', () => {
     w.a.socket.connected = false;
     w.a.socket.receive('disconnect', undefined);
 
-    await vi.advanceTimersByTimeAsync(CALL_OFFLINE_MAX_MS - CALL_CONNECT_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(CALL_RECONNECT_MAX_MS - CALL_CONNECT_TIMEOUT_MS);
     expect(w.a.controller.getSnapshot().state.phase).toBe('connecting');
     await vi.advanceTimersByTimeAsync(CALL_CONNECT_TIMEOUT_MS + 1_000);
 

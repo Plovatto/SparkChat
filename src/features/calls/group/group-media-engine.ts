@@ -22,7 +22,6 @@ import { cameraEncodings } from './simulcast-layers';
 import { DIRECT_LINGER_MS, planTopology, SFU_CUTOVER_TIMEOUT_MS, type MediaRoute, type TopologyAction, type TopologyInputs } from './topology-switch';
 
 export type { DirectLinkLike } from './group-direct-route';
-export type { GroupMediaFailure } from './group-local-media';
 export type * from './group-media-types';
 export type { SfuSessionLike } from './group-sfu-route';
 
