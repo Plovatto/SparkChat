@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMOJI_DATA_PATH } from '../utils/emoji-data-source';
 import { RECENT_EMOJIS_STORAGE_KEY } from '../utils/recent-emojis';
 import { SKIN_TONE_STORAGE_KEY } from '../utils/skin-tone';
 
@@ -61,7 +62,7 @@ afterEach(() => {
 describe('EmojiPickerPanel', () => {
   it('configures frimousse with self-hosted data, the locale and the column count', () => {
     render(<EmojiPickerPanel locale="pt" columns={7} autoFocusSearch={false} onSelect={() => undefined} onClose={() => undefined} />);
-    expect(root.props).toMatchObject({ locale: 'pt', columns: 7, skinTone: 'none', emojibaseUrl: '/emoji-data/17.0.0' });
+    expect(root.props).toMatchObject({ locale: 'pt', columns: 7, skinTone: 'none', emojibaseUrl: EMOJI_DATA_PATH });
     const search = screen.getByTestId('emoji-search-input');
     expect(search.getAttribute('placeholder')).toBe('emoji.searchPlaceholder');
     expect(search.getAttribute('aria-label')).toBe('emoji.searchLabel');
